@@ -1,0 +1,23 @@
+name: PR check
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+    paths-ignore: [README.md, CHANGELOG.md, LICENSE, INSTALL.txt, .gitignore]
+concurrency:
+  group: pr-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  check:
+    if: github.event.action != 'closed'
+    runs-on: ubuntu-latest   # same as the release workflow's Linux job (cache key)
+    steps:
+      - uses: actions/checkout@v4
+      # same uv version and Python as the release workflow's test job
+      - uses: astral-sh/setup-uv@v5
+        with:
+          version: "0.13.6"
+          enable-cache: true
+      - run: uv python install 3.12
+      - run: uv run pytest tests/unit/ -q
