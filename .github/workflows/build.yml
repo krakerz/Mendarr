@@ -11,32 +11,80 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 jobs:
-  test:
-    name: Run Unit Tests
+  # Looks for a successful PR check run from this repo that built exactly this
+  # tree. Found → release retags its images; not found → build below.
+  find-build:
+    name: Find PR build
     runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      tree: ${{ steps.tree.outputs.tree }}
+      run-id: ${{ steps.lookup.outputs.run-id }}
     steps:
       - uses: actions/checkout@v7
+      - id: tree
+        run: echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+      - id: lookup
+        name: Find a reusable PR build
+        if: github.event_name == 'push'   # workflow_dispatch always builds
+        continue-on-error: true           # any API trouble → fall back to building
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TREE: ${{ steps.tree.outputs.tree }}
+          NEEDED: build-docker            # space-separated artifact prefixes the release needs
+        run: |
+          repo="repos/$GITHUB_REPOSITORY"
+          first="${NEEDED%% *}"
+          # Same-repo runs only: a fork PR's run lives in this repo but runs the
+          # fork's workflow file, so it could upload any artifact name.
+          runs=$(gh api "$repo/actions/artifacts?name=$first-$TREE&per_page=100" --jq \
+            '[.artifacts[] | select(.expired == false and .workflow_run.head_repository_id == .workflow_run.repository_id) | .workflow_run.id] | unique | reverse | .[]')
+          for id in $runs; do
+            ok=$(gh api "$repo/actions/runs/$id" --jq \
+              '.event == "pull_request" and .conclusion == "success" and (.path | startswith(".github/workflows/pr-check.yml")) and .head_repository.full_name == .repository.full_name')
+            [ "$ok" = true ] || continue
+            have=$(gh api "$repo/actions/runs/$id/artifacts?per_page=100" --jq '[.artifacts[] | select(.expired == false) | .name]')
+            complete=true
+            for n in $NEEDED; do
+              jq -e --arg n "$n-$TREE" 'any(.[]; . == $n)' <<<"$have" >/dev/null || complete=false
+            done
+            if [ "$complete" = true ]; then
+              echo "::notice::Reusing build from run $id ($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$id), tree $TREE"
+              echo "run-id=$id" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "::notice::No reusable PR build for tree $TREE; building"
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@v10.4.0
-        with:
-          version: "0.13.6"
-          enable-cache: true
-
-      - name: Set up Python
-        run: uv python install 3.12
-
-      - name: Run unit tests
-        run: uv run pytest tests/unit/ -q
-
-  build-and-publish:
+  build:
     name: Build & Push Images
-    needs: test
+    needs: find-build
+    if: needs.find-build.outputs.run-id == ''
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/ci-build.yml
+    with:
+      push-images: true
+      save-cache: true
+
+  release:
+    name: Release
+    needs: [find-build, build]
+    if: >-
+      ${{ !cancelled() && needs.find-build.result == 'success' &&
+          (needs.build.result == 'success' ||
+           (needs.build.result == 'skipped' && needs.find-build.outputs.run-id != '')) }}
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+      packages: write
     steps:
       - uses: actions/checkout@v7
         with:
@@ -60,8 +108,21 @@ jobs:
             echo "released=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v4
+      - name: Download the PR build
+        if: steps.gate.outputs.released == 'false' && needs.find-build.outputs.run-id != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: build-docker-${{ needs.find-build.outputs.tree }}
+          path: dist
+          run-id: ${{ needs.find-build.outputs.run-id }}
+          github-token: ${{ github.token }}
+
+      - name: Download this run's build
+        if: steps.gate.outputs.released == 'false' && needs.find-build.outputs.run-id == ''
+        uses: actions/download-artifact@v8
+        with:
+          name: build-docker-${{ needs.find-build.outputs.tree }}
+          path: dist
 
       - name: Prepare lowercase image names for GHCR
         run: |
@@ -69,52 +130,27 @@ jobs:
           echo "IMAGE_API=ghcr.io/${REPO_LOWER}" >> "$GITHUB_ENV"
           echo "IMAGE_BROWSER=ghcr.io/${REPO_LOWER}-browser" >> "$GITHUB_ENV"
 
+      - name: Set up Docker Buildx
+        if: steps.gate.outputs.released == 'false'
+        uses: docker/setup-buildx-action@v4
+
       - name: Log in to GitHub Container Registry
+        if: steps.gate.outputs.released == 'false'
         uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Docker metadata for API image
-        id: meta-api
-        uses: docker/metadata-action@v6
-        with:
-          images: ${{ env.IMAGE_API }}
-          tags: |
-            type=raw,value=${{ steps.version.outputs.version }}
-            type=raw,value=latest
-
-      - name: Build and push API image
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: docker/Dockerfile.api
-          push: true
-          tags: ${{ steps.meta-api.outputs.tags }}
-          labels: ${{ steps.meta-api.outputs.labels }}
-          cache-from: type=gha,scope=api
-          cache-to: type=gha,mode=max,scope=api
-
-      - name: Docker metadata for Browser Worker image
-        id: meta-browser
-        uses: docker/metadata-action@v6
-        with:
-          images: ${{ env.IMAGE_BROWSER }}
-          tags: |
-            type=raw,value=${{ steps.version.outputs.version }}
-            type=raw,value=latest
-
-      - name: Build and push Browser Worker image
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: docker/Dockerfile.browser
-          push: true
-          tags: ${{ steps.meta-browser.outputs.tags }}
-          labels: ${{ steps.meta-browser.outputs.labels }}
-          cache-from: type=gha,scope=browser
-          cache-to: type=gha,mode=max,scope=browser
+      - name: Tag the built images as this release
+        if: steps.gate.outputs.released == 'false'
+        run: |
+          set -a; . dist/images.env; set +a
+          test -n "$API_DIGEST" && test -n "$BROWSER_DIGEST"
+          for t in "${{ steps.version.outputs.version }}" latest; do
+            docker buildx imagetools create -t "$IMAGE_API:$t" "$IMAGE_API@$API_DIGEST"
+            docker buildx imagetools create -t "$IMAGE_BROWSER:$t" "$IMAGE_BROWSER@$BROWSER_DIGEST"
+          done
 
       - name: Extract changelog section
         id: changelog
@@ -137,3 +173,18 @@ jobs:
           tag_name: ${{ steps.version.outputs.tag }}
           name: v${{ steps.version.outputs.version }}
           body_path: release-notes.md
+
+  # PRs only restore main's cache. When main reused a PR build it built nothing,
+  # so refresh the Docker layer cache here, but only if the warm marker is
+  # missing (lockfile / Dockerfile changed). Not needed by release.
+  warm-cache:
+    name: Warm cache
+    needs: find-build
+    if: needs.find-build.outputs.run-id != ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci-build.yml
+    with:
+      push-images: false
+      save-cache: true
+      skip-if-cached: true

@@ -1,0 +1,162 @@
+name: CI build
+# Called by pr-check.yml (every PR push) and build.yml (fallback build and cache
+# warm-up on main): one definition, so a PR builds exactly what a release ships.
+on:
+  workflow_call:
+    inputs:
+      push-images:
+        description: Push both images as tree-<tree> and upload build-docker-<tree>
+        type: boolean
+        default: false
+      save-cache:
+        description: Write the Docker layer cache and the warm marker (main only; PRs never save)
+        type: boolean
+        default: false
+      skip-if-cached:
+        description: Skip tests and images when the warm marker exists (cache warm-up)
+        type: boolean
+        default: false
+
+jobs:
+  probe:
+    name: Probe cache
+    if: inputs.save-cache
+    runs-on: ubuntu-latest
+    outputs:
+      cache-hit: ${{ steps.marker.outputs.cache-hit }}
+      key: ${{ steps.marker.outputs.cache-primary-key }}
+    steps:
+      - uses: actions/checkout@v7
+
+      # Inputs the Dockerfiles COPY before `src`: when none changed, the layer
+      # cache on main is still warm.
+      - name: Look up the warm marker
+        id: marker
+        uses: actions/cache/restore@v6
+        with:
+          path: .docker-cache-warm
+          lookup-only: true
+          key: docker-warm-${{ runner.os }}-${{ hashFiles('uv.lock', 'pyproject.toml', 'README.md', 'docker/Dockerfile.api', 'docker/Dockerfile.browser', 'src/mendarr/worker/camoufox_mirror.py') }}
+
+  test:
+    name: Run Unit Tests
+    needs: probe
+    # runs when probe is skipped (normal builds) or missed
+    if: ${{ !cancelled() && !(inputs.skip-if-cached && needs.probe.outputs.cache-hit == 'true') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v10.4.0
+        with:
+          version: "0.13.6"
+          enable-cache: true
+
+      - name: Set up Python
+        run: uv python install 3.12
+
+      - name: Run unit tests
+        run: uv run pytest tests/unit/ -q
+
+  images:
+    name: Build Images
+    needs: [probe, test]
+    if: ${{ !cancelled() && needs.test.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Resolve version and tree
+        id: meta
+        run: |
+          VERSION=$(grep -m1 '^version = ' pyproject.toml | cut -d '"' -f2)
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tree=$(git rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+          REPO_LOWER=$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')
+          echo "IMAGE_API=ghcr.io/${REPO_LOWER}" >> "$GITHUB_ENV"
+          echo "IMAGE_BROWSER=ghcr.io/${REPO_LOWER}-browser" >> "$GITHUB_ENV"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Log in to GitHub Container Registry
+        if: inputs.push-images
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Docker metadata for API image
+        id: meta-api
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.IMAGE_API }}
+          tags: type=raw,value=tree-${{ steps.meta.outputs.tree }}
+          labels: org.opencontainers.image.version=${{ steps.meta.outputs.version }}
+
+      - name: Build API image
+        id: api
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/Dockerfile.api
+          push: ${{ inputs.push-images }}
+          tags: ${{ steps.meta-api.outputs.tags }}
+          labels: ${{ steps.meta-api.outputs.labels }}
+          cache-from: type=gha,scope=api
+          cache-to: ${{ inputs.save-cache && 'type=gha,mode=max,scope=api' || '' }}
+
+      - name: Docker metadata for Browser Worker image
+        id: meta-browser
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ env.IMAGE_BROWSER }}
+          tags: type=raw,value=tree-${{ steps.meta.outputs.tree }}
+          labels: org.opencontainers.image.version=${{ steps.meta.outputs.version }}
+
+      - name: Build Browser Worker image
+        id: browser
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/Dockerfile.browser
+          push: ${{ inputs.push-images }}
+          tags: ${{ steps.meta-browser.outputs.tags }}
+          labels: ${{ steps.meta-browser.outputs.labels }}
+          cache-from: type=gha,scope=browser
+          cache-to: ${{ inputs.save-cache && 'type=gha,mode=max,scope=browser' || '' }}
+
+      # The release job retags these exact digests as <version> and latest.
+      - name: Record the image digests
+        if: inputs.push-images
+        run: |
+          API_DIGEST="${{ steps.api.outputs.digest }}"
+          BROWSER_DIGEST="${{ steps.browser.outputs.digest }}"
+          test -n "$API_DIGEST" && test -n "$BROWSER_DIGEST"
+          {
+            echo "API_DIGEST=${API_DIGEST}"
+            echo "BROWSER_DIGEST=${BROWSER_DIGEST}"
+          } > images.env
+
+      - name: Upload the image digests
+        if: inputs.push-images
+        uses: actions/upload-artifact@v7
+        with:
+          name: build-docker-${{ steps.meta.outputs.tree }}
+          path: images.env
+          retention-days: 7
+          if-no-files-found: error
+
+      # Saved only on a miss, so it never collides with an existing key.
+      - name: Save the warm marker
+        if: inputs.save-cache && needs.probe.outputs.cache-hit != 'true'
+        run: touch .docker-cache-warm
+
+      - name: Store the warm marker
+        if: inputs.save-cache && needs.probe.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: .docker-cache-warm
+          key: ${{ needs.probe.outputs.key }}
