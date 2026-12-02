@@ -9,15 +9,14 @@ concurrency:
 permissions:
   contents: read
 jobs:
+  # Tests + both images. Same-repo PRs push them as tree-<hash> and upload
+  # build-docker-<tree> for build.yml to retag after the merge; fork PRs
+  # (read-only token) build without pushing.
   check:
     if: github.event.action != 'closed'
-    runs-on: ubuntu-latest   # same as the release workflow's Linux job (cache key)
-    steps:
-      - uses: actions/checkout@v7
-      # same uv version and Python as the release workflow's test job
-      - uses: astral-sh/setup-uv@v10.4.0
-        with:
-          version: "0.13.6"
-          enable-cache: true
-      - run: uv python install 3.12
-      - run: uv run pytest tests/unit/ -q
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/ci-build.yml
+    with:
+      push-images: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
