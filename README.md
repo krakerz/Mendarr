@@ -1,12 +1,29 @@
+<div align="center">
+
+<img src="src/mendarr/web/static/favicon.svg" width="128" height="128" alt="Mendarr logo" />
+
 # Mendarr
 
-Self-healing, FlareSolverr-compatible Cloudflare solver with multi-engine stealth browser automation.
+**Self-healing, FlareSolverr-compatible Cloudflare solver with multi-engine stealth browser automation.**
+
+[![Latest Release](https://img.shields.io/github/v/release/krakerz/Mendarr?style=for-the-badge&logo=github&label=Release&color=7EC8E3)](https://github.com/krakerz/Mendarr/releases/latest)
+[![Platform](https://img.shields.io/badge/Python-3.12-3DDC84?style=for-the-badge&logo=python&logoColor=white)](https://github.com/krakerz/Mendarr/releases/latest)
+[![License](https://img.shields.io/github/license/krakerz/Mendarr?style=for-the-badge&color=5C7CFA)](LICENSE)
+
+[Installation](#installation) • [Features](#features) • [Dependencies](#dependencies) • [Building](#building-from-source) • [Usage](#usage) • [FAQ](#faq)
+
+</div>
 
 ## Description
 
 Mendarr is a drop-in replacement for FlareSolverr designed to reliably bypass Cloudflare challenges for Prowlarr, Jackett, and custom scrapers. It splits the control plane from browser execution across two services: an API server that exposes the FlareSolverr `/v1` endpoint, caches validated clearance cookies, and serves the web dashboard (`/ui`), and an isolated browser worker that runs stealth browsers inside virtual displays. When automated solving fails, Mendarr opens an incident, captures traces, and uses a local OpenAI-compatible LLM (or an external MCP agent or manual VNC session) to repair and replay-verify a domain-scoped solver plugin before promoting it.
 
+> [!IMPORTANT]
+> Dashboard authentication is mandatory: `/ui` refuses logins (`HTTP 503`) until both `MENDARR_UI_USER` and `MENDARR_UI_PASSWORD` are set.
+
 ## Features
+
+### Solver & API
 
 - **FlareSolverr Drop-in API (`/v1`)**: Supports `request.get`, `request.post`, `sessions.create`, `sessions.list`, and `sessions.destroy` for Prowlarr, Jackett, and custom scrapers.
 - **Smart Cookie Cache & Background Refresher**: Reuses validated clearance cookies without spawning browsers, and can optionally re-check and refresh active domains on a schedule while leaving at least one browser slot free for live requests.
@@ -14,25 +31,31 @@ Mendarr is a drop-in replacement for FlareSolverr designed to reliably bypass Cl
   - `camoufox`: Firefox with fingerprint injection and GeoIP matching.
   - `patchright`: Hardened Chromium driver bypassing CDP leaks.
   - `obscura`: Headless stealth browser binary.
+- **Automatic Browser & Session Lifecycle**: Recycles idle browsers by solve count, age, and inactivity, and reaps expired or idle FlareSolverr sessions in the background to prevent memory growth.
 - **Configurable Backend Order & Locale**: Reorder backends for automated healer switching and manual-solve selection, and set a unified browser language across every backend (defaulting to the exit country's main language when GeoIP is enabled).
-- **In-Place Browser Backend Updates**: Update `obscura` and `camoufox` builds from **Settings → Browser backends** (or automatically on a schedule) with SHA-256 manifest verification, automatic fallback to the image's built-in build, and one-click revert.
-- **Automated LLM Healing & Auto-Rollback**: Failed requests open incidents whose traces (DOM, network activity, and optional screenshots) are inspected by a configured OpenAI-compatible LLM (such as LM Studio, vLLM, or Ollama) to write a repaired, domain-scoped plugin verified by replay gates before promotion, with automatic rollback if recent success rates drop.
+
+### Self-Healing & Manual Solve
+
+- **Automated LLM Healing & Auto-Rollback**: Failed requests open incidents whose traces (DOM, network activity, and optional screenshots) are inspected by an OpenAI-compatible LLM (LM Studio, vLLM, Ollama, etc.) to write a repaired, domain-scoped plugin verified by replay gates before promotion, with automatic rollback if recent success rates drop.
 - **Interactive Manual Solve Studio**: Opens a target URL in `camoufox` or `patchright` streamed over an authenticated noVNC WebSocket bridge on the API port (`/ui/vnc/`), letting you solve challenges by hand, test the domain's plugin live, or capture actions as a demonstration for the healer.
+- **External Agent Support (`/mcp`)**: Optional token-authenticated Model Context Protocol endpoint for trace inspection and rate-limited plugin testing/submission.
+
+### Operations & Security
+
+- **In-Place Browser Backend Updates**: Update `obscura` and `camoufox` builds from **Settings → Browser backends** (or automatically on a schedule) with SHA-256 manifest verification, automatic fallback to the image's built-in build, and one-click revert.
 - **Strict Upstream Proxy Support**: Routes all worker browser, cookie pre-check, and egress lookup traffic through an HTTP, HTTPS, or SOCKS5 proxy with no direct leak fallback.
 - **Notifications & Update Checker**: Sends Discord alerts (`@here`, `@everyone`, or role mentions) and generic JSON webhooks, and optionally checks GitHub for newer published Mendarr releases (`MENDARR_UPDATE_CHECK=false` disables it).
-- **External Agent Support (`/mcp`)**: Optional token-authenticated Model Context Protocol endpoint for trace inspection and rate-limited plugin testing/submission.
 
 ## Dependencies
 
 ### Runtime
 
-- **Container deployment (recommended)**:
-  - Docker and Docker Compose (runs `ghcr.io/krakerz/mendarr` and `ghcr.io/krakerz/mendarr-browser`).
+- **Container deployment (recommended)**: Docker and Docker Compose.
 - **Host / bare-metal deployment**:
   - **Python**: `>=3.12,<3.13`
   - **API Python packages** (`pyproject.toml`): `fastapi`, `uvicorn[standard]`, `pydantic-settings`, `httpx`, `tldextract`, `pyyaml`, `jinja2`, `python-multipart`, `websockets>=13`, `mcp>=1.30,<2`
   - **Browser worker Python packages** (`[project.optional-dependencies].browser`): `camoufox[geoip]`, `curl_cffi`, `httpx[socks]>=0.28.1`, `patchright`
-  - **Browser runtimes**: Chromium via `patchright install chromium`, Camoufox browser build (`camoufox fetch` or mirror fallback), and the `obscura` binary (`obscura-x86_64-linux.tar.gz` from [obscura releases](https://github.com/h4ckf0r0day/obscura/releases))
+  - **Browser runtimes**: Chromium (`patchright install chromium`), Camoufox (`camoufox fetch` or mirror fallback), and `obscura` (`obscura-x86_64-linux.tar.gz` from [obscura releases](https://github.com/h4ckf0r0day/obscura/releases))
   - **Browser worker system packages (Debian Bookworm)** from `docker/Dockerfile.browser`:
     ```sh
     sudo apt-get install -y --no-install-recommends \
@@ -57,8 +80,10 @@ Mendarr is a drop-in replacement for FlareSolverr designed to reliably bypass Cl
 
 Mendarr publishes container images to GitHub Container Registry:
 
-- API Server: `ghcr.io/krakerz/mendarr:latest`
-- Browser Worker: `ghcr.io/krakerz/mendarr-browser:latest`
+| Service | Image | Purpose |
+|---|---|---|
+| API Server | `ghcr.io/krakerz/mendarr:latest` | `/v1` API, cookie cache, `/ui` dashboard, healer |
+| Browser Worker | `ghcr.io/krakerz/mendarr-browser:latest` | Xvfb/noVNC slots, `camoufox`, `patchright`, `obscura` |
 
 Create a `docker-compose.yml` (adapted from `docker/compose.example.yml`):
 
@@ -115,17 +140,18 @@ docker compose up -d
 ```
 
 - **FlareSolverr API**: `http://localhost:8191/v1`
-- **Web Dashboard**: `http://localhost:8191/ui` (using the `MENDARR_UI_USER` and `MENDARR_UI_PASSWORD` you configured)
+- **Web Dashboard**: `http://localhost:8191/ui` (using your configured `MENDARR_UI_USER` and `MENDARR_UI_PASSWORD`)
 
-> **Reverse proxy note**: When serving Mendarr behind Nginx, Caddy, Traefik, or Nginx Proxy Manager, enable WebSocket upgrades (`Upgrade` and `Connection` headers) on `/ui/vnc/` for the Manual Solve live view.
+> [!NOTE]
+> When serving Mendarr behind Nginx, Caddy, Traefik, or Nginx Proxy Manager, enable WebSocket upgrades (`Upgrade` and `Connection` headers) on `/ui/vnc/` for the Manual Solve live view.
 
 ## Building from source
 
 From a clean clone:
 
 ```sh
-git clone https://github.com/krakerz/mendarr.git
-cd mendarr
+git clone https://github.com/krakerz/Mendarr.git
+cd Mendarr
 
 # Install API + browser worker dependencies
 uv sync --extra browser
@@ -143,7 +169,7 @@ sudo chmod +x /usr/local/bin/obscura
 uv run pytest tests/unit/
 ```
 
-Run both processes locally (requires the worker's Debian system packages listed under Dependencies):
+Run both processes locally (requires the worker's Debian system packages listed under [Dependencies](#dependencies)):
 
 ```sh
 # Terminal 1: Browser worker (listens on 0.0.0.0:8192)
@@ -230,7 +256,6 @@ Settings can be passed as environment variables or managed in `<data_dir>/mendar
 | `MENDARR_COOKIE_REFRESH_IDLE_DAYS` | `7.0` | Stop re-checking a domain that has not been requested for this many days |
 | `MENDARR_UPDATE_CHECK` | `true` | Check GitHub for newer published releases (`false` disables all update requests) |
 | `MENDARR_UPDATE_CHECK_INTERVAL` | `24h` | Release check interval (`12h`, `1d`; minimum `1h`; first check runs 60 s after start) |
-| `MENDARR_UPDATE_RELEASES_URL` | `https://api.github.com/repos/krakerz/mendarr/releases/latest` | Override latest-release JSON URL for testing |
 | `MENDARR_DEFAULT_BACKEND` | `camoufox` | Default browser engine when a plugin sets no `backend` (`camoufox`, `patchright`, or `obscura`) |
 | `MENDARR_PROXY_URL` | empty | Upstream proxy URL (`scheme://[user:pass@]host:port` or `host:port`) |
 | `MENDARR_PROXY_TYPE` | empty | Proxy scheme when `MENDARR_PROXY_URL` omits one (`http`, `https`, or `socks5`; defaults to `http`) |
@@ -240,7 +265,8 @@ Settings can be passed as environment variables or managed in `<data_dir>/mendar
 | `MENDARR_GEOIP` | `true` | Match Camoufox timezone and locale to egress IP |
 | `MENDARR_LOCALE` | empty | Browser language for every backend (e.g. `en-US`); empty uses the exit country's main language when `MENDARR_GEOIP` is on |
 
-#### Advanced & Integrations
+<details>
+<summary>Advanced &amp; Integrations Environment Variables</summary>
 
 | Environment Variable | Default | Description |
 |---|---|---|
@@ -256,6 +282,13 @@ Settings can be passed as environment variables or managed in `<data_dir>/mendar
 | `MENDARR_BACKEND_UPDATE_INTERVAL` | `24h` | Worker: auto-update check interval (minimum `1h`) |
 | `MENDARR_CAMOUFOX_MIRROR_URL` | `https://api.github.com/repos/jo-inc/camofox-browser/releases` | Worker: fallback Camoufox releases API URL when official releases fail; empty disables fallback |
 | `MENDARR_BACKENDS_DIR` | `/data/backends` | Worker: directory holding updated browser builds; empty uses image builds only |
+| `MENDARR_BROWSER_MAX_USES` | `100` | Worker: recycle an idle browser after this many solves (`0` = unlimited) |
+| `MENDARR_BROWSER_MAX_AGE_SECONDS` | `3600.0` | Worker: recycle an idle browser after this many seconds (`0` = unlimited) |
+| `MENDARR_BROWSER_IDLE_SECONDS` | `1800.0` | Worker: close an idle browser after this many seconds with no requests (`0` = keep open) |
+| `MENDARR_SESSION_IDLE_SECONDS` | `1800.0` | Worker: reap idle FlareSolverr sessions without an explicit TTL after this many seconds (`0` = never) |
+| `MENDARR_UPDATE_RELEASES_URL` | `https://api.github.com/repos/krakerz/mendarr/releases/latest` | Override latest-release JSON URL for testing |
+
+</details>
 
 ### Configuration File (`mendarr.yml`)
 
@@ -328,10 +361,6 @@ All worker traffic (browser launches, cookie pre-checks, and egress lookups) goe
 
 **Can I store updated browser builds on an external drive?**
 Yes. Bind-mount a host directory to `/data/backends` on a Linux filesystem (`ext4`, `btrfs`, or `xfs`—not FAT32/exFAT/NTFS, as symlinks and executable permissions are required), owned by UID/GID `1000:1000` (`sudo chown 1000:1000 /path/to/mendarr-backends`), and ensure it is mounted without `noexec` before Docker starts.
-
-## License
-
-Licensed under the [GNU General Public License v3.0](LICENSE).
 
 ---
 

@@ -148,5 +148,5 @@ class CookieChecker:
                     detail = describe_failure((str(e).splitlines() or [""])[0], req.proxy or self._upstream)
                     return CheckResult(error=WorkerError(type="navigation", detail=detail), mode="browser")
                 finally:
-                    with contextlib.suppress(Exception):
-                        await context.close()
+                    with contextlib.suppress(Exception, TimeoutError):
+                        await asyncio.shield(asyncio.wait_for(context.close(), timeout=5.0))

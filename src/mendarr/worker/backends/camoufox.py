@@ -1,6 +1,7 @@
 """Camoufox launcher: one headed browser on a slot's X display."""
 
 import asyncio
+import contextlib
 import logging
 import os
 from collections.abc import Awaitable, Callable
@@ -73,9 +74,19 @@ async def launch(
             **extra,
         )
         browser = await cm.__aenter__()
-        page = await browser.new_page()
         try:
-            ua = await page.evaluate("navigator.userAgent")
-        finally:
-            await page.close()
-    return LaunchedBrowser(browser, ua, lambda: cm.__aexit__(None, None, None), locale)
+            page = await browser.new_page()
+            try:
+                ua = await page.evaluate("navigator.userAgent")
+            finally:
+                await page.close()
+        except BaseException:
+            with contextlib.suppress(BaseException):
+                await asyncio.wait_for(cm.__aexit__(None, None, None), timeout=10.0)
+            raise
+
+    async def close() -> None:
+        with contextlib.suppress(Exception, TimeoutError):
+            await asyncio.wait_for(cm.__aexit__(None, None, None), timeout=10.0)
+
+    return LaunchedBrowser(browser, ua, close, locale)

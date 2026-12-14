@@ -79,6 +79,12 @@ class Settings(BaseSettings):
     plugin_stall_s: float = 5.0  # event loop blocked this long while a plugin runs -> PluginStalled
     plugin_kill_s: float = 20.0  # still stuck (or this long past the deadline) -> worker exits
 
+    # worker: browser & session lifecycle (0 = disabled)
+    browser_max_uses: int = 100  # recycle idle browser after N solves
+    browser_max_age_seconds: float = 3600.0  # recycle idle browser after N seconds
+    browser_idle_seconds: float = 1800.0  # close idle browser after N seconds with no requests
+    session_idle_seconds: float = 1800.0  # reap FlareSolverr sessions idle for N seconds
+
     # healer (API); everything nested (LLM profiles, budgets, notifications, per-domain) is in the YAML file
     healer_enabled: bool = True
     config_file: str = ""  # empty = <data_dir>/mendarr.yml

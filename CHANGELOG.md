@@ -5,6 +5,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.3.1] — 2026-12-14
+
+### Fixed
+- Long-lived Camoufox browsers are now recycled after 100 solves, 1 hour of age, or 30 minutes idle, preventing unbounded memory growth.
+- Idle or expired FlareSolverr sessions are now reaped automatically in the background instead of keeping browser contexts open indefinitely.
+- Failed or cancelled Camoufox launches, solves, and cookie checks now tear down their browser, context, and page cleanly without leaking background processes.
+
 ## [1.3.0] — 2026-11-20
 
 ### Added
