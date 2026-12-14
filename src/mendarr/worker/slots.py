@@ -3,7 +3,8 @@
 import asyncio
 import contextlib
 import logging
-from collections.abc import AsyncIterator, Collection, Mapping
+import time
+from collections.abc import AsyncIterator, Callable, Collection, Mapping
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -30,6 +31,10 @@ class SlotPool:
         *,
         per_proxy: Collection[str] = (),
         upstream: UpstreamProxy | None = None,
+        max_uses: int = 0,
+        max_age_s: float = 0.0,
+        idle_s: float = 0.0,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._indexes = list(range(1, count + 1))  # slot numbers = X display numbers
         self._launchers = dict(launchers) if isinstance(launchers, Mapping) else {DEFAULT_BACKEND: launchers}
@@ -43,6 +48,13 @@ class SlotPool:
         self._upstream = upstream
         self._generation: dict[str, int] = {}  # bumped by retire(): an updated backend binary
         self._launched_gen: dict[Key, int] = {}
+        self._max_uses = max_uses
+        self._max_age_s = max_age_s
+        self._idle_s = idle_s
+        self._clock = clock
+        self._uses: dict[Key, int] = {}
+        self._launched_at: dict[Key, float] = {}
+        self._last_used: dict[Key, float] = {}
 
     @property
     def indexes(self) -> list[int]:
@@ -90,13 +102,30 @@ class SlotPool:
                 self._busy.discard(free)
                 self._cond.notify_all()
 
-    async def _close_other_proxies(self, key: Key) -> None:
-        for other in [k for k in self._launched if k[:2] == key[:2] and k[2] and k[2] != key[2]]:
-            launched = self._launched.pop(other)
-            self._launched_gen.pop(other, None)
-            self._deferred.discard(other)
+    async def _drop_launched(self, key: Key) -> None:
+        launched = self._launched.pop(key, None)
+        self._launched_gen.pop(key, None)
+        self._uses.pop(key, None)
+        self._launched_at.pop(key, None)
+        self._last_used.pop(key, None)
+        self._deferred.discard(key)
+        if launched is not None:
             with contextlib.suppress(Exception):
                 await launched.close()
+
+    async def _close_other_proxies(self, key: Key) -> None:
+        for other in [k for k in self._launched if k[:2] == key[:2] and k[2] and k[2] != key[2]]:
+            await self._drop_launched(other)
+
+    def _is_idle_browser(self, current: LaunchedBrowser) -> bool:
+        return len(getattr(current.browser, "contexts", ())) <= current.base_contexts
+
+    def _recycle_reason(self, key: Key, current: LaunchedBrowser, now: float) -> str | None:
+        if self._max_uses > 0 and self._uses.get(key, 0) >= self._max_uses:
+            return f"reached {self._max_uses} uses"
+        if self._max_age_s > 0 and now - self._launched_at.get(key, now) >= self._max_age_s:
+            return f"age >= {self._max_age_s:.0f}s"
+        return None
 
     async def browser(
         self, slot: int, backend: str = DEFAULT_BACKEND, locale: str | None = None, proxy: ProxySpec | None = None
@@ -112,33 +141,41 @@ class SlotPool:
             if key[2]:
                 await self._close_other_proxies(key)  # one per-proxy process per slot and backend
             current = self._launched.get(key)
+            now = self._clock()
             if current is not None and not current.browser.is_connected():
                 log.warning("slot %s %s browser disconnected, relaunching", slot, backend)
-                with contextlib.suppress(Exception):
-                    await current.close()
+                await self._drop_launched(key)
                 current = None
             if current is not None and self._launched_gen.get(key, 0) != self._generation.get(backend, 0):
-                if len(current.browser.contexts) <= current.base_contexts:
+                if self._is_idle_browser(current):
                     log.info("slot %s %s: relaunching on the updated backend", slot, backend)
-                    with contextlib.suppress(Exception):
-                        await current.close()
+                    await self._drop_launched(key)
                     current = None
             if current is not None and locale and locale != current.locale:
-                if len(current.browser.contexts) <= current.base_contexts:
+                if self._is_idle_browser(current):
                     log.info("slot %s %s: relaunching for browser language %s", slot, backend, locale)
-                    with contextlib.suppress(Exception):
-                        await current.close()
+                    await self._drop_launched(key)
                     current = None
                 elif key not in self._deferred:
                     self._deferred.add(key)
                     log.info(
                         "slot %s %s: language %s waits until the browser has no open session", slot, backend, locale
                     )
+            if current is not None and self._is_idle_browser(current):
+                reason = self._recycle_reason(key, current, now)
+                if reason is not None:
+                    log.info("slot %s %s: recycling browser (%s)", slot, backend, reason)
+                    await self._drop_launched(key)
+                    current = None
             if current is None:
                 current = await (launcher(slot, locale=locale, proxy=proxy) if key[2] else launcher(slot, locale=locale))
                 self._launched[key] = current
                 self._launched_gen[key] = self._generation.get(backend, 0)
+                self._launched_at[key] = now
+                self._uses[key] = 0
                 self._deferred.discard(key)
+            self._uses[key] = self._uses.get(key, 0) + 1
+            self._last_used[key] = now
             return current.browser
 
     def user_agent(self, slot: int, backend: str = DEFAULT_BACKEND, proxy: ProxySpec | None = None) -> str:
@@ -163,9 +200,32 @@ class SlotPool:
         except Exception:
             log.exception("warming slot %s failed", slot)
 
+    async def reap_idle(self) -> int:
+        """Close browsers that are idle beyond idle_s / max_age_s or disconnected."""
+        closed = 0
+        for key in list(self._launched):
+            slot = key[0]
+            async with self._launch_locks[slot]:
+                if slot in self._busy:
+                    continue
+                current = self._launched.get(key)
+                if current is None:
+                    continue
+                now = self._clock()
+                reason: str | None = None
+                if not current.browser.is_connected():
+                    reason = "disconnected"
+                elif self._is_idle_browser(current):
+                    if self._idle_s > 0 and now - self._last_used.get(key, now) >= self._idle_s:
+                        reason = f"idle >= {self._idle_s:.0f}s"
+                    elif self._max_age_s > 0 and now - self._launched_at.get(key, now) >= self._max_age_s:
+                        reason = f"age >= {self._max_age_s:.0f}s"
+                if reason is not None:
+                    log.info("slot %s %s: closing browser (%s)", slot, key[1], reason)
+                    await self._drop_launched(key)
+                    closed += 1
+        return closed
+
     async def close(self) -> None:
-        for launched in list(self._launched.values()):
-            with contextlib.suppress(Exception):
-                await launched.close()
-        self._launched.clear()
-        self._launched_gen.clear()
+        for key in list(self._launched):
+            await self._drop_launched(key)

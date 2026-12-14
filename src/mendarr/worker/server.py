@@ -92,7 +92,15 @@ def create_app(
             "patchright": functools.partial(patchright.launch, settings=settings, exit_ip=egress.exit_ip),
             "obscura": functools.partial(obscura.launch, settings=settings, exit_ip=egress.exit_ip),
         }
-    pool = SlotPool(settings.slots, launchers, per_proxy={"obscura"}, upstream=upstream)
+    pool = SlotPool(
+        settings.slots,
+        launchers,
+        per_proxy={"obscura"},
+        upstream=upstream,
+        max_uses=settings.browser_max_uses,
+        max_age_s=settings.browser_max_age_seconds,
+        idle_s=settings.browser_idle_seconds,
+    )
     sessions = SessionManager(pool)
     checker = CookieChecker(settings, pool)
     watchdog = Watchdog(settings.plugin_stall_s, settings.plugin_kill_s)
@@ -120,6 +128,15 @@ def create_app(
 
     updater = BackendUpdater(settings, pool, is_idle=is_idle, request_restart=request_restart)
 
+    async def reap_loop() -> None:
+        while True:
+            await asyncio.sleep(60.0)
+            try:
+                await sessions.reap_expired(settings.session_idle_seconds)
+                await pool.reap_idle()
+            except Exception:
+                log.exception("reap loop failed")
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         if start_displays:
@@ -128,10 +145,12 @@ def create_app(
         # before warm(): the Camoufox launch waits for the first lookup
         egress_task = asyncio.create_task(egress.run()) if settings.egress_check_url else None
         warm = asyncio.create_task(pool.warm())
+        reaper = asyncio.create_task(reap_loop())
         updater.start()
         try:
             yield
         finally:
+            reaper.cancel()
             await updater.stop()
             if restart_task is not None:
                 restart_task.cancel()
@@ -195,7 +214,7 @@ def create_app(
 
     @app.post("/sessions")
     async def create_session(req: SessionCreate) -> SessionCreated:
-        session, fresh = await sessions.create(req.session, req.proxy)
+        session, fresh = await sessions.create(req.session, req.proxy, ttl_minutes=req.ttl_minutes)
         return SessionCreated(session=session.id, fresh=fresh)
 
     @app.get("/sessions")

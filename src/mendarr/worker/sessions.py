@@ -19,6 +19,8 @@ class Session:
     context: Any
     created: float
     proxy: ProxySpec | None
+    last_used: float = 0.0
+    ttl_minutes: int | None = None
 
 
 class SessionManager:
@@ -28,10 +30,12 @@ class SessionManager:
         self._sessions: dict[str, Session] = {}
 
     async def create(
-        self, session_id: str | None, proxy: ProxySpec | None = None
+        self, session_id: str | None, proxy: ProxySpec | None = None, ttl_minutes: int | None = None
     ) -> tuple[Session, bool]:
         if session_id is not None and session_id in self._sessions:
-            return self._sessions[session_id], False
+            existing = self._sessions[session_id]
+            existing.last_used = self._clock()
+            return existing, False
         sid = session_id or str(uuid.uuid1())
         counts = {i: 0 for i in self._pool.indexes}
         for s in self._sessions.values():
@@ -39,7 +43,8 @@ class SessionManager:
         slot = min(counts, key=lambda i: (counts[i], i))
         browser = await self._pool.browser(slot)
         context = await browser.new_context(proxy=pw_proxy(proxy))
-        session = Session(sid, slot, context, self._clock(), proxy)
+        now = self._clock()
+        session = Session(sid, slot, context, now, proxy, last_used=now, ttl_minutes=ttl_minutes)
         self._sessions[sid] = session
         return session, True
 
@@ -55,8 +60,30 @@ class SessionManager:
                 await self.destroy(session_id)
                 session = None
         if session is None:
-            session, _ = await self.create(session_id, proxy)
+            session, _ = await self.create(session_id, proxy, ttl_minutes=ttl_minutes)
+        else:
+            session.last_used = self._clock()
         return session
+
+    def touch(self, session_id: str) -> None:
+        session = self._sessions.get(session_id)
+        if session is not None:
+            session.last_used = self._clock()
+
+    async def reap_expired(self, default_idle_s: float = 0.0) -> int:
+        now = self._clock()
+        reaped = 0
+        for sid, session in list(self._sessions.items()):
+            browser = getattr(session.context, "browser", None)
+            gone = browser is None or not browser.is_connected()
+            ttl_expired = session.ttl_minutes is not None and now - session.created > session.ttl_minutes * 60
+            idle_expired = (
+                session.ttl_minutes is None and default_idle_s > 0 and now - session.last_used >= default_idle_s
+            )
+            if gone or ttl_expired or idle_expired:
+                if await self.destroy(sid):
+                    reaped += 1
+        return reaped
 
     def ids(self) -> list[str]:
         return list(self._sessions)

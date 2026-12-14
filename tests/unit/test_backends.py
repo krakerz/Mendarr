@@ -260,3 +260,71 @@ async def test_obscura_launch_with_request_proxy(monkeypatch):
     await obscura.launch(2, settings=Settings(proxy_url="up:3128", geoip=False))
     assert cmds[1][cmds[1].index("--port") + 1] == "9224"
     assert "up:3128" in cmds[1][cmds[1].index("--proxy") + 1]
+
+
+async def test_slot_pool_recycles_by_uses_age_and_idle():
+    clock_t = [0.0]
+    closed = []
+    launched = []
+
+    class FakeBrowser:
+        def __init__(self):
+            self.contexts = []
+
+        def is_connected(self):
+            return True
+
+    async def launcher(slot, locale=None):
+        b = FakeBrowser()
+        launched.append(b)
+
+        async def close():
+            closed.append(b)
+
+        return LaunchedBrowser(b, "UA", close)
+
+    pool = SlotPool(1, launcher, max_uses=2, max_age_s=100.0, idle_s=30.0, clock=lambda: clock_t[0])
+    b1 = await pool.browser(1)
+    assert await pool.browser(1) is b1
+    # 3rd use hits max_uses=2 while idle -> recycled
+    b2 = await pool.browser(1)
+    assert b2 is not b1 and closed == [b1]
+    # open context blocks recycling
+    b2.contexts.append(object())
+    clock_t[0] = 200.0
+    assert await pool.browser(1) is b2
+    assert await pool.reap_idle() == 0
+    # once context closes, reap_idle closes aged/idle browser
+    b2.contexts.clear()
+    assert await pool.reap_idle() == 1
+    assert closed == [b1, b2]
+
+
+async def test_camoufox_launch_closes_on_page_error(monkeypatch):
+    import sys
+    import types
+    from mendarr.config import Settings
+    from mendarr.worker.backends import camoufox as cf
+
+    exited = []
+
+    class FailingBrowser:
+        async def new_page(self):
+            raise RuntimeError("boom")
+
+    class FakeCM:
+        def __init__(self, **kw):
+            pass
+
+        async def __aenter__(self):
+            return FailingBrowser()
+
+        async def __aexit__(self, *args):
+            exited.append(True)
+
+    fake_mod = types.ModuleType("camoufox.async_api")
+    fake_mod.AsyncCamoufox = FakeCM
+    monkeypatch.setitem(sys.modules, "camoufox.async_api", fake_mod)
+    with pytest.raises(RuntimeError, match="boom"):
+        await cf.launch(1, settings=Settings(geoip=False))
+    assert exited == [True]

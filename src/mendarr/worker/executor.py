@@ -258,11 +258,12 @@ class Executor:
             log.exception("solve failed")
             return await fail("internal", f"{type(e).__name__}: {e}")
         finally:
-            with contextlib.suppress(Exception):
-                if session is None:
-                    await context.close()
-                elif page is not None:
-                    await page.close()
+            if session is not None:
+                self.sessions.touch(session.id)
+            target = context if session is None else page
+            if target is not None:
+                with contextlib.suppress(Exception, TimeoutError):
+                    await asyncio.shield(asyncio.wait_for(target.close(), timeout=5.0))
 
     async def _failed(
         self, req, slot, egress, page, context, tracker, ctx, challenge_seen, kind, detail, recorder=None

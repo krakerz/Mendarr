@@ -100,3 +100,19 @@ async def test_destroy_and_ids():
     assert await m.destroy("a") is True
     assert await m.destroy("a") is False
     assert s.context.closed and m.ids() == []
+
+
+async def test_reap_expired_cleans_idle_and_ttl():
+    clock = Clock()
+    m = SessionManager(FakePool(1), clock)
+    timed, _ = await m.create("timed", ttl_minutes=5)
+    idle, _ = await m.create("idle")
+    clock.t = 400
+    m.touch("idle")
+    # timed expired (> 300s), idle was just touched so still alive
+    assert await m.reap_expired(default_idle_s=100) == 1
+    assert timed.context.closed and not idle.context.closed
+    clock.t = 505
+    # idle now inactive for 105s >= 100s
+    assert await m.reap_expired(default_idle_s=100) == 1
+    assert idle.context.closed and m.ids() == []
