@@ -86,14 +86,14 @@ def fake_camoufox(kwargs_log):
 
 
 async def test_camoufox_upstream_launch(monkeypatch):
-    pytest.importorskip("camoufox")
-    import camoufox.async_api
+    pytest.importorskip("camoucat")
+    import camoucat.async_api
 
     from mendarr.config import Settings
     from mendarr.worker.backends import camoufox as cf
 
     seen: list = []
-    monkeypatch.setattr(camoufox.async_api, "AsyncCamoufox", fake_camoufox(seen))
+    monkeypatch.setattr(camoucat.async_api, "AsyncCamoucat", fake_camoufox(seen))
 
     async def exit_ip():
         return "5.6.7.8"
@@ -106,15 +106,15 @@ async def test_camoufox_upstream_launch(monkeypatch):
 
 
 async def test_camoufox_unknown_exit_ip_raises(monkeypatch):
-    pytest.importorskip("camoufox")
-    import camoufox.async_api
+    pytest.importorskip("camoucat")
+    import camoucat.async_api
 
     from mendarr.config import Settings
     from mendarr.worker.backends import UpstreamUnreachable
     from mendarr.worker.backends import camoufox as cf
 
     seen: list = []
-    monkeypatch.setattr(camoufox.async_api, "AsyncCamoufox", fake_camoufox(seen))
+    monkeypatch.setattr(camoucat.async_api, "AsyncCamoucat", fake_camoufox(seen))
 
     async def exit_ip():
         return "unknown"
@@ -126,14 +126,14 @@ async def test_camoufox_unknown_exit_ip_raises(monkeypatch):
 
 
 async def test_camoufox_direct_launch(monkeypatch):
-    pytest.importorskip("camoufox")
-    import camoufox.async_api
+    pytest.importorskip("camoucat")
+    import camoucat.async_api
 
     from mendarr.config import Settings
     from mendarr.worker.backends import camoufox as cf
 
     seen: list = []
-    monkeypatch.setattr(camoufox.async_api, "AsyncCamoufox", fake_camoufox(seen))
+    monkeypatch.setattr(camoucat.async_api, "AsyncCamoucat", fake_camoufox(seen))
     settings = Settings(proxy_url="", geoip=False)
     await cf.launch(1, settings=settings)
     assert "proxy" not in seen[0] and "firefox_user_prefs" not in seen[0]
@@ -322,9 +322,9 @@ async def test_camoufox_launch_closes_on_page_error(monkeypatch):
         async def __aexit__(self, *args):
             exited.append(True)
 
-    fake_mod = types.ModuleType("camoufox.async_api")
-    fake_mod.AsyncCamoufox = FakeCM
-    monkeypatch.setitem(sys.modules, "camoufox.async_api", fake_mod)
+    fake_mod = types.ModuleType("camoucat.async_api")
+    fake_mod.AsyncCamoucat = FakeCM
+    monkeypatch.setitem(sys.modules, "camoucat.async_api", fake_mod)
     with pytest.raises(RuntimeError, match="boom"):
         await cf.launch(1, settings=Settings(geoip=False))
     assert exited == [True]

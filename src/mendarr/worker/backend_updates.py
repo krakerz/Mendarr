@@ -8,10 +8,12 @@ import hashlib
 import importlib.metadata
 import logging
 import os
+import platform
 import shutil
 import socket
 import tarfile
 import time
+import zipfile
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Literal
@@ -30,6 +32,7 @@ OBSCURA_ASSET = "obscura-x86_64-linux.tar.gz"
 OBSCURA_DOWNLOAD_PREFIX = "https://github.com/h4ckf0r0day/obscura/releases/download/"
 OBSCURA_VERSION_FILE = Path("/usr/local/share/mendarr/obscura.version")  # written by the image build
 MAX_DOWNLOAD = 200 * 1024 * 1024
+MAX_CFT_DOWNLOAD = 500 * 1024 * 1024
 AUTO_FIRST_DELAY_S = 600.0
 UPDATABLE = ("obscura", "camoufox", "patchright")
 Source = Literal["custom", "updated", "built-in", "missing"]
@@ -68,26 +71,42 @@ def obscura_custom(settings: Settings) -> Path | None:
     return binary if binary.is_file() and os.access(binary, os.X_OK) else None
 
 
-def camoufox_custom(settings: Settings) -> Path | None:
-    """Custom BYOB Camoufox cache root (`<dir>/camoufox/custom`), if it has the multiversion layout."""
-    if not settings.backends_dir:
-        return None
-    root = Path(settings.backends_dir) / "camoufox" / "custom"
-    install = root / "camoufox"
-    if (install / "config.json").is_file() and (install / "browsers").is_dir():
-        return root
+def _camoufox_install_dir(root: Path) -> Path | None:
+    """Return the camoucat/camoufox install dir under a cache root, if it has the multiversion layout."""
+    for name in ("camoucat", "camoufox"):
+        install = root / name
+        if (install / "config.json").is_file() and (install / "browsers").is_dir():
+            return install
     return None
 
 
+def camoufox_custom(settings: Settings) -> Path | None:
+    """Custom BYOB Camoufox/Camoucat cache root (`<dir>/camoufox/custom`), if it has the multiversion layout."""
+    if not settings.backends_dir:
+        return None
+    root = Path(settings.backends_dir) / "camoufox" / "custom"
+    return root if _camoufox_install_dir(root) is not None else None
+
+
+def _cft_platform() -> str:
+    machine = platform.machine().lower()
+    if machine in ("x86_64", "amd64"):
+        return "linux64"
+    if machine in ("aarch64", "arm64"):
+        return "linux-arm64"
+    raise RuntimeError(f"no Chrome for Testing build for architecture {machine}")
+
+
 def patchright_executable(root: Path) -> Path | None:
-    """Executable chrome binary for a patchright root (either the binary itself or a Playwright browsers dir)."""
+    """Executable chrome binary for a patchright root (either the binary itself or a browsers dir)."""
     if root.is_file() and os.access(root, os.X_OK):
         return root
     if not root.is_dir():
         return None
-    for candidate in sorted(root.glob("chromium-*/chrome-linux*/chrome"), reverse=True):
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return candidate
+    for pattern in ("chromium-*/chrome-linux*/chrome", "chrome-linux*/chrome"):
+        for candidate in sorted(root.glob(pattern), reverse=True):
+            if candidate.is_file() and os.access(candidate, os.X_OK):
+                return candidate
     return None
 
 
@@ -132,9 +151,8 @@ def camoufox_overlay(settings: Settings) -> Path | None:
     root = _link_target(Path(settings.backends_dir) / "camoufox" / "current")
     if root is None:
         return None
-    # camoufox's multiversion layout: config.json next to browsers/ in INSTALL_DIR (= <root>/camoufox)
-    install = root / "camoufox"
-    if not ((install / "config.json").is_file() and (install / "browsers").is_dir()):
+    # camoucat/camoufox multiversion layout: config.json next to browsers/ in INSTALL_DIR
+    if _camoufox_install_dir(root) is None:
         return None
     key = str(root)
     if key not in integrity._CHECKED:
@@ -301,7 +319,10 @@ class BackendUpdater:
     async def refresh_installed(self) -> None:
         """Read the active Camoufox build (camoufox internals, in a thread); never raises."""
         def read() -> str:
-            from camoufox.pkgman import installed_verstr
+            try:
+                from camoucat.pkgman import installed_verstr
+            except ModuleNotFoundError:
+                from camoufox.pkgman import installed_verstr
 
             return installed_verstr()
 
@@ -379,14 +400,19 @@ class BackendUpdater:
     async def _latest_camoufox(self, prerelease: bool = False) -> str:
         def read() -> str:
             info = self._info["camoufox"]
-            try:
-                from camoufox.__main__ import CamoufoxUpdate
-
-                version = CamoufoxUpdate().verstr
-                info["via"] = ""
-                return version
-            except Exception as e:
-                official = e
+            errors: list[str] = []
+            primary = self._settings.camoucat_releases_url
+            if primary:
+                try:
+                    version = camoufox_mirror.latest(
+                        primary, self._transport, prerelease=prerelease  # type: ignore[arg-type]
+                    ).version
+                except Exception as e:
+                    log.info("camoucat releases check failed: %s", _short(e))
+                    errors.append(f"official: {_short(e)}")
+                else:
+                    info["via"] = ""
+                    return version
             mirror = self._settings.camoufox_mirror_url
             if mirror:
                 try:
@@ -395,19 +421,42 @@ class BackendUpdater:
                     ).version
                 except Exception as e:
                     log.info("camoufox mirror check failed: %s", _short(e))
+                    errors.append(f"mirror: {_short(e)}")
                 else:
                     info["via"] = "mirror"
                     return version
-            # 2026-11-19: GitHub suspended the maintainers (daijro, JWriter20), every release repo returns 404
-            if "404" in str(official):
-                raise RuntimeError(
-                    "Camoufox's GitHub releases are unavailable (404, maintainer accounts suspended 2026-11-19); the built-in build keeps working"
-                ) from official
-            raise official
+            detail = "; ".join(errors) if errors else "no Camoucat or mirror releases URL configured"
+            raise RuntimeError(f"Camoucat releases unavailable ({detail})")
 
         return await asyncio.to_thread(read)
 
+    async def _latest_cft(self, prerelease: bool = False) -> tuple[str, str]:
+        url = self._settings.chrome_for_testing_url
+        plat = _cft_platform()
+        channel = "Beta" if prerelease else "Stable"
+        async with httpx.AsyncClient(transport=self._transport, timeout=15.0, follow_redirects=True) as client:
+            resp = await client.get(url)
+            resp.raise_for_status()
+            data = resp.json()
+        channels = data.get("channels") if isinstance(data, dict) else None
+        ch = channels.get(channel) if isinstance(channels, dict) else None
+        if not isinstance(ch, dict):
+            raise RuntimeError(f"Chrome for Testing channel {channel} missing")
+        version = str(ch.get("version") or "")
+        downloads = (ch.get("downloads") or {}).get("chrome") or []
+        entry = next((d for d in downloads if isinstance(d, dict) and d.get("platform") == plat), None)
+        dl_url = str(entry.get("url") or "") if entry else ""
+        if not version or not dl_url:
+            raise RuntimeError(f"no Chrome for Testing {channel} build for {plat}")
+        return version, dl_url
+
     async def _latest_patchright(self, prerelease: bool = False) -> str:
+        if self._settings.chrome_for_testing_url:
+            try:
+                version, _ = await self._latest_cft(prerelease=prerelease)
+                return version
+            except Exception as e:
+                log.info("Chrome for Testing check failed: %s", _short(e))
         try:
             return importlib.metadata.version("patchright")
         except importlib.metadata.PackageNotFoundError as e:
@@ -434,7 +483,7 @@ class BackendUpdater:
                     await self._update_camoufox(prerelease=prerelease)
                     info["state"] = "pending_restart"
                 else:
-                    await self._update_patchright()
+                    await self._update_patchright(prerelease=prerelease)
                     info["state"] = "idle"
             except Exception as e:
                 info["state"], info["error"] = "failed", _short(e)
@@ -484,7 +533,7 @@ class BackendUpdater:
             raise
         self._pool.retire("obscura")
 
-    async def _download(self, url: str, dest: Path, digest: str) -> None:
+    async def _download(self, url: str, dest: Path, digest: str, *, max_bytes: int = MAX_DOWNLOAD) -> None:
         h = hashlib.sha256()
         size = 0
         async with httpx.AsyncClient(transport=self._transport, timeout=60.0, follow_redirects=True) as client:
@@ -495,12 +544,25 @@ class BackendUpdater:
                 with dest.open("wb") as f:
                     async for chunk in resp.aiter_bytes():
                         size += len(chunk)
-                        if size > MAX_DOWNLOAD:
-                            raise RuntimeError("download is larger than 200 MB")
+                        if size > max_bytes:
+                            raise RuntimeError(f"download is larger than {max_bytes // (1024 * 1024)} MB")
                         h.update(chunk)
                         f.write(chunk)
         if digest.startswith("sha256:") and h.hexdigest() != digest[7:].lower():
             raise RuntimeError("sha256 of the download does not match the release's digest")
+
+    @staticmethod
+    def _extract_zip(archive: Path, staging: Path) -> None:
+        exec_names = {"chrome", "chrome_sandbox", "chrome_crashpad_handler"}
+        with zipfile.ZipFile(archive) as zf:
+            for info in zf.infolist():
+                target = Path(zf.extract(info, staging))
+                if target.is_file():
+                    mode = (info.external_attr >> 16) & 0o777
+                    if mode:
+                        target.chmod(mode)
+                    if target.name in exec_names:
+                        target.chmod(0o755)
 
     @staticmethod
     def _extract(archive: Path, staging: Path) -> None:
@@ -546,22 +608,31 @@ class BackendUpdater:
         staging.mkdir(parents=True)
         try:
             env = {**os.environ, "XDG_CACHE_HOME": str(staging)}
-            code, out = await self._run(["camoufox", "fetch"], env=env, timeout=900)
-            # `camoufox fetch` exits 0 even when the download failed: judge by what landed in staging
-            if code != 0 or not any((staging / "camoufox" / "browsers").glob("*/*")):
-                mirror = self._settings.camoufox_mirror_url
-                if not mirror:
-                    raise RuntimeError(f"camoufox fetch failed: {_tail(out)}")
-                log.info("camoufox fetch failed (%s); trying the mirror", _tail(out)[-200:])
+            installed = False
+            errors: list[str] = []
+            for label, via, url in (
+                ("camoucat", "", self._settings.camoucat_releases_url),
+                ("mirror", "mirror", self._settings.camoufox_mirror_url),
+            ):
+                if not url:
+                    continue
                 try:
                     build = await asyncio.to_thread(
-                        camoufox_mirror.latest, mirror, self._transport, prerelease=pre  # type: ignore[arg-type]
+                        camoufox_mirror.latest, url, self._transport, prerelease=pre  # type: ignore[arg-type]
                     )
                     await asyncio.to_thread(camoufox_mirror.install, build, staging, self._transport)
                 except Exception as e:
-                    raise RuntimeError(f"camoufox fetch failed: {_tail(out)}; mirror: {_short(e)}") from e
-                self._info["camoufox"]["via"] = "mirror"
-            else:
+                    log.info("%s install failed: %s", label, _short(e))
+                    errors.append(f"{label}: {_short(e)}")
+                else:
+                    self._info["camoufox"]["via"] = via
+                    installed = True
+                    break
+            if not installed:
+                code, out = await self._run(["camoucat", "fetch"], env=env, timeout=900)
+                if code != 0 or _camoufox_install_dir(staging) is None:
+                    prefix = f"{'; '.join(errors)}; " if errors else ""
+                    raise RuntimeError(f"{prefix}camoucat fetch failed: {_tail(out)}")
                 self._info["camoufox"]["via"] = ""
             code, out = await self._run(["mendarr-worker", "smoke"], env=env, timeout=180)
             if code != 0 or "Firefox" not in _tail(out):
@@ -580,21 +651,38 @@ class BackendUpdater:
             shutil.rmtree(staging, ignore_errors=True)
             raise
 
-    async def _update_patchright(self) -> None:
+    async def _update_patchright(self, prerelease: bool | None = None) -> None:
         assert self._base is not None
+        pre = self._settings.backend_prereleases if prerelease is None else prerelease
         base = self._base / "patchright"
         stamp = time.strftime("%Y%m%d-%H%M%S")
         staging = base / f"staging-{stamp}"
         staging.mkdir(parents=True)
         try:
-            env = {**os.environ, "PLAYWRIGHT_BROWSERS_PATH": str(staging)}
-            code, out = await self._run(["patchright", "install", "chromium"], env=env, timeout=900)
-            if code != 0 or patchright_executable(staging) is None:
-                raise RuntimeError(f"patchright install chromium failed: {_tail(out)}")
-            try:
-                ver = importlib.metadata.version("patchright")
-            except importlib.metadata.PackageNotFoundError:
-                ver = next((p.name for p in sorted(staging.glob("chromium-*"), reverse=True)), stamp)
+            ver = ""
+            if self._settings.chrome_for_testing_url:
+                try:
+                    cft_ver, dl_url = await self._latest_cft(prerelease=pre)
+                    archive = staging / "chrome.zip"
+                    await self._download(dl_url, archive, "", max_bytes=MAX_CFT_DOWNLOAD)
+                    await asyncio.to_thread(self._extract_zip, archive, staging)
+                    archive.unlink(missing_ok=True)
+                    if patchright_executable(staging) is None:
+                        raise RuntimeError("no chrome executable in Chrome for Testing archive")
+                    ver = cft_ver
+                except Exception as e:
+                    log.info("Chrome for Testing install failed (%s); falling back to patchright install", _short(e))
+                    shutil.rmtree(staging, ignore_errors=True)
+                    staging.mkdir(parents=True)
+            if not ver:
+                env = {**os.environ, "PLAYWRIGHT_BROWSERS_PATH": str(staging)}
+                code, out = await self._run(["patchright", "install", "chromium"], env=env, timeout=900)
+                if code != 0 or patchright_executable(staging) is None:
+                    raise RuntimeError(f"patchright install chromium failed: {_tail(out)}")
+                try:
+                    ver = importlib.metadata.version("patchright")
+                except importlib.metadata.PackageNotFoundError:
+                    ver = next((p.name for p in sorted(staging.glob("chromium-*"), reverse=True)), stamp)
             (staging / "VERSION").write_text(ver + "\n")
             await asyncio.to_thread(integrity.write_manifest, staging, ver)
             versions = base / "versions"

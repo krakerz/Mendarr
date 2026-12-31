@@ -43,7 +43,7 @@ async def launch(
     exit_ip: Callable[[], Awaitable[str]] | None = None,
     locale: str | None = None,
 ) -> LaunchedBrowser:
-    from camoufox.async_api import AsyncCamoufox
+    from camoucat.async_api import AsyncCamoucat
 
     upstream = settings.upstream
     geoip: bool | str = settings.geoip
@@ -65,7 +65,7 @@ async def launch(
     if locale:
         extra["locale"] = locale
     async with _launch_lock:
-        cm = AsyncCamoufox(
+        cm = AsyncCamoucat(
             headless=False,
             humanize=True,
             geoip=geoip,

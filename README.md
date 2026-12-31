@@ -54,8 +54,8 @@ Mendarr is a drop-in replacement for FlareSolverr designed to reliably bypass Cl
 - **Host / bare-metal deployment**:
   - **Python**: `>=3.12,<3.13`
   - **API Python packages** (`pyproject.toml`): `fastapi`, `uvicorn[standard]`, `pydantic-settings`, `httpx`, `tldextract`, `pyyaml`, `jinja2`, `python-multipart`, `websockets>=13`, `mcp>=1.30,<2`
-  - **Browser worker Python packages** (`[project.optional-dependencies].browser`): `camoufox[geoip]`, `curl_cffi`, `httpx[socks]>=0.28.1`, `patchright`
-  - **Browser runtimes**: Modular binaries downloaded into `/data/backends` (or supplied via `/data/backends/<name>/custom/`): Chromium (`patchright install chromium`), Camoufox (`camoufox fetch` or mirror fallback), and `obscura` (`obscura-x86_64-linux.tar.gz` from [obscura releases](https://github.com/h4ckf0r0day/obscura/releases))
+  - **Browser worker Python packages** (`[project.optional-dependencies].browser`): `camoucat[geoip]`, `curl_cffi`, `httpx[socks]>=0.28.1`, `patchright`
+  - **Browser runtimes**: Modular binaries downloaded into `/data/backends` (or supplied via `/data/backends/<name>/custom/`): Chromium (Chrome for Testing, with `patchright install chromium` fallback), Camoucat (`daijro/camoucat` releases, with `jo-inc/camofox-browser` mirror fallback), and `obscura` (`obscura-x86_64-linux.tar.gz` from [obscura releases](https://github.com/h4ckf0r0day/obscura/releases))
   - **Browser worker system packages (Debian Bookworm)** from `docker/Dockerfile.browser`:
     ```sh
     sudo apt-get install -y --no-install-recommends \
@@ -281,7 +281,9 @@ Settings can be passed as environment variables or managed in `<data_dir>/mendar
 | `MENDARR_BACKEND_AUTO_UPDATE` | `false` | Worker: automatically install new `obscura`, `camoufox`, and `patchright` builds |
 | `MENDARR_BACKEND_UPDATE_INTERVAL` | `24h` | Worker: auto-update check interval (minimum `1h`) |
 | `MENDARR_BACKEND_PRERELEASES` | `false` | Worker: default pre-release opt-in for background backend update checks (overridden per backend by `backends.prereleases` in `mendarr.yml`) |
-| `MENDARR_CAMOUFOX_MIRROR_URL` | `https://api.github.com/repos/jo-inc/camofox-browser/releases` | Worker: fallback Camoufox releases API URL when official releases fail; empty disables fallback |
+| `MENDARR_CAMOUCAT_RELEASES_URL` | `https://api.github.com/repos/daijro/camoucat/releases` | Worker: primary Camoucat releases API URL; empty skips primary and tries mirror/CLI |
+| `MENDARR_CAMOUFOX_MIRROR_URL` | `https://api.github.com/repos/jo-inc/camofox-browser/releases` | Worker: fallback Camoucat/Camoufox releases API URL when primary releases fail; empty disables fallback |
+| `MENDARR_CHROME_FOR_TESTING_URL` | `https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json` | Worker: Google Chrome for Testing JSON API for decoupled Patchright Chromium builds; empty falls back to `patchright install chromium` |
 | `MENDARR_BACKENDS_DIR` | `/data/backends` | Worker: directory holding updated browser builds; empty uses image builds only |
 | `MENDARR_BROWSER_MAX_USES` | `100` | Worker: recycle an idle browser after this many solves (`0` = unlimited) |
 | `MENDARR_BROWSER_MAX_AGE_SECONDS` | `3600.0` | Worker: recycle an idle browser after this many seconds (`0` = unlimited) |
@@ -339,13 +341,13 @@ notify:
 The browser worker image ships without bundled browsers. On first boot, it downloads only your configured default backend (`MENDARR_DEFAULT_BACKEND`, default `camoufox`) into `/data/backends` (`mendarr-backends` volume) in the background; other backends stay `not installed` until you install them from **Settings → Browser backends**.
 
 - **obscura**: Downloads the latest release binary from GitHub (or the latest pre-release when toggled on), verifies its SHA-256 digest when published, runs a startup smoke check, and switches idle slots on next use.
-- **Camoufox**: Downloads the newest build matching the installed `camoufox` package (trying official releases first, then `MENDARR_CAMOUFOX_MIRROR_URL`, showing `via mirror` when used), smoke-tests it, and restarts the worker once idle (or immediately via **Restart now**).
-- **patchright**: Downloads and verifies Chromium via `patchright install chromium` into `/data/backends/patchright/versions/` and switches idle slots on next use.
+- **Camoufox (Camoucat)**: Decoupled from the Python package version—downloads from `MENDARR_CAMOUCAT_RELEASES_URL` (`daijro/camoucat` releases, falling back to `MENDARR_CAMOUFOX_MIRROR_URL` with `via mirror` when needed, or `camoucat fetch` when URLs are disabled) into `<version>/camoucat/`, smoke-tests it, and restarts the worker once idle (or immediately via **Restart now**).
+- **patchright**: Decoupled from the Python package version—downloads Chromium from Google Chrome for Testing (`Stable` or `Beta` channel via `MENDARR_CHROME_FOR_TESTING_URL`, falling back to `patchright install chromium`) into `/data/backends/patchright/versions/` and switches idle slots on next use.
 - **Pre-release toggles**: In **Settings → Browser backends**, toggle **Pre-releases** per backend (`obscura`, `camoufox`, `patchright`) to opt into pre-release checks and installs (saved under `backends.prereleases` in `mendarr.yml`).
 - **Bring Your Own Browser (BYOB)**: Mount your own build into `/data/backends/<backend>/custom/` to take precedence over managed downloads (no manifest check, shown as `custom mount`):
   - `/data/backends/obscura/custom/obscura` (executable binary)
-  - `/data/backends/camoufox/custom/` (`camoufox/config.json` and `camoufox/browsers/`)
-  - `/data/backends/patchright/custom/` (`chrome` executable or Playwright `chromium-*/chrome-linux*/chrome` layout)
+  - `/data/backends/camoufox/custom/` (`camoucat/config.json` + `camoucat/browsers/`, or legacy `camoufox/` layout)
+  - `/data/backends/patchright/custom/` (`chrome` executable or `chrome-linux*/chrome` / `chromium-*/chrome-linux*/chrome` layout)
 - **Revert & Integrity**: Every managed build stores a hash manifest; any modified build on disk is ignored with a warning and falls back to the built-in build (if present). **Revert** switches back to the previous version or built-in build.
 
 ## FAQ

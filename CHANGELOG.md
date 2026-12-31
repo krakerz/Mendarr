@@ -5,6 +5,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.5.0] — 2026-12-31
+
+### Changed
+- Migrated from `camoufox` (`fpgen`) to `camoucat` (`camoucore` + `browserforge 2.0+`); `/app/.venv` is now fully read-only at runtime in `Dockerfile.browser` (the `camoufox` backend ID and `/data/backends/camoufox` path are preserved for backwards compatibility).
+- Decoupled Camoucat browser builds from the Python package version: checks and installs use `MENDARR_CAMOUCAT_RELEASES_URL` (`daijro/camoucat` releases, skipping non-browser assets like `font-bundle-v2`), falling back to `MENDARR_CAMOUFOX_MIRROR_URL` (`jo-inc/camofox-browser`) and then `camoucat fetch`. Both `camoucat/` and legacy `camoufox/` cache layouts are supported for custom mounts and overlays.
+- Decoupled Patchright Chromium builds from the Python package version: checks and installs use Google's Chrome for Testing API (`MENDARR_CHROME_FOR_TESTING_URL`, `Stable` or `Beta` channel per backend pre-release toggle, `linux64` and `linux-arm64`), falling back to `patchright install chromium`.
+- Upgraded browser worker dependencies (`camoucat 0.5.13`, `patchright 1.66.1`, `curl-cffi 0.18.0`, `httpx 0.29.0`).
+
 ## [1.4.0] — 2026-12-31
 
 ### Added

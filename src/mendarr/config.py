@@ -44,8 +44,12 @@ class Settings(BaseSettings):
     backend_prereleases: bool = False  # worker default for auto-update loop; overridden per-request by Settings UI
     # for testing only: obscura's "latest release" JSON (GitHub shape)
     obscura_releases_url: str = "https://api.github.com/repos/h4ckf0r0day/obscura/releases/latest"
+    # primary Camoucat build source (GitHub releases API); "" = skip primary and try mirror/CLI
+    camoucat_releases_url: str = "https://api.github.com/repos/daijro/camoucat/releases"
     # fallback Camoufox build source (GitHub releases API of a mirror repo) when the official releases fail; "" = off
     camoufox_mirror_url: str = "https://api.github.com/repos/jo-inc/camofox-browser/releases"
+    # Google Chrome for Testing API for decoupled Patchright Chromium builds; "" = fall back to `patchright install`
+    chrome_for_testing_url: str = "https://googlechromelabs.github.io/chrome-for-testing/last-known-good-versions-with-downloads.json"
     # FlareSolverr always returns {} here; real headers (Content-Encoding etc.) can confuse clients
     return_headers: bool = False
 

@@ -27,11 +27,9 @@ RUN uv sync --frozen --no-dev --extra browser --no-install-project
 COPY --chown=mendarr src ./src
 RUN uv sync --frozen --no-dev --extra browser
 
-# plugin code runs as this user: it must not be able to patch the app or the venv,
-# but fpgen must manage its model data inside site-packages
+# plugin code runs as this user: /app and /app/.venv are read-only at runtime
 USER root
-RUN chown -R root:root /app && chmod -R go-w /app \
-    && chown -R mendarr:mendarr /app/.venv/lib/python3.12/site-packages/fpgen
+RUN chown -R root:root /app && chmod -R go-w /app
 USER mendarr
 
 EXPOSE 8192
