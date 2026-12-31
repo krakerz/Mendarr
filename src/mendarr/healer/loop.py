@@ -26,6 +26,7 @@ log = logging.getLogger(__name__)
 
 HEALABLE = frozenset({"challenge_loop", "unknown"})
 _ALL_CHANNELS = ("discord", "webhook")
+_CONFIRM_GAP_S = 300.0  # at most one confirmation replay per 5 min, all candidates together
 
 
 def healable(report: FailureReport) -> bool:
@@ -70,6 +71,7 @@ class Healer:
         self._wake: asyncio.Event | None = None
         self._task: asyncio.Task | None = None
         self._spawned: set[asyncio.Task] = set()
+        self._last_confirm = 0.0
 
     # --- RouterHooks (sync, never raise) ---
 
@@ -190,7 +192,7 @@ class Healer:
             acted = True
         inc = self._store.due_incident(now)
         if inc is None:
-            return acted
+            return await self._confirm_pending(cfg, now) or acted
         await self._work(inc, cfg)
         return True
 
@@ -210,7 +212,7 @@ class Healer:
             self._active_tokens[iid] = token
         try:
             if inc["tier"] == 0:
-                if await self._auto_attempts(inc, pol, cfg):
+                if await self._pending_first(inc, cfg) or await self._auto_attempts(inc, pol, cfg):
                     return
                 self._store.update_incident(iid, tier=1)
                 inc = self._store.incident(iid) or inc
@@ -402,7 +404,7 @@ class Healer:
                 ),
                 cfg,
             )
-            await self._cross(rec, cfg)
+            await self._cross(rec, cfg, origin_url=inc["url"])
             return "passed"
         rtrace = (
             self._traces.save(
@@ -424,12 +426,14 @@ class Healer:
         )
         return "failed"
 
-    async def _cross(self, rec: PluginRecord, cfg: HealerConfig, author: Author = "llm", tier: int = 1) -> None:
+    async def _cross(
+        self, rec: PluginRecord, cfg: HealerConfig, author: Author = "llm", tier: int = 1, origin_url: str = ""
+    ) -> None:
         others = [o for o in self._store.open_incidents() if o["domain"] != rec.scope]
-        passed = [rec.scope]
+        passed: list[tuple[str, str]] = [(rec.scope, origin_url)]
         for o in others[: cfg.healer.cross_replay_max]:
             try:
-                spec = PluginSpec(scope=o["domain"], version=0, source=rec.source, sha256=rec.sha256)
+                spec = self._copy_spec(o["domain"], rec)
                 out = await self._router.replay(o["url"], spec, max_timeout_ms=self._replay_ms(cfg))
                 if not out.ok:
                     continue
@@ -448,20 +452,216 @@ class Healer:
                     Notice("healed", o["domain"], f"{r2.ref} (copy of {rec.ref}) passed the replay", o["id"], o["kind"], r2.ref),
                     cfg,
                 )
-                passed.append(o["domain"])
+                passed.append((o["domain"], o["url"]))
             except Exception:
                 log.exception("cross replay of %s on %s failed", rec.ref, o["domain"])
-        if len(passed) >= 2 and not any(r.sha256 == rec.sha256 for r in self._store.list("_default")):
-            prop = self._store.submit(
-                "_default", rec.source, author=author, parent="active", notes=f"proposed _default: passed {', '.join(passed)}"
+        await self._propose_default(rec, passed, cfg, author)
+
+    # --- candidates: confirmation and promotion ---
+
+    async def _maybe_promote(
+        self, rec: PluginRecord, cfg: HealerConfig, incident_id: int | None = None, force: bool = False
+    ) -> PluginRecord | None:
+        """Promote a candidate that has enough passing replays (or `force`); the new active record, else None."""
+        if not cfg.healer.auto_promote or rec.status != "candidate":
+            return None
+        if not force and rec.confirmations < cfg.healer.auto_promote_after:
+            return None
+        try:
+            got = self._store.auto_promote(rec.scope, rec.version)
+        except StoreError:
+            log.exception("auto-promoting %s failed", rec.ref)
+            return None
+        if got is None:
+            return None
+        new, prev = got
+        back = f"{rec.scope}@v{prev}" if prev else "_default"
+        msg = (
+            f"{new.ref} was promoted automatically after {new.confirmations} passing replay(s); "
+            f"a rollback returns to {back}."
+        )
+        await self._notify(
+            Notice("auto_promoted", rec.scope, msg, incident_id, plugin=new.ref, ping=False),
+            cfg,
+        )
+        log.info("%s", msg)
+        return new
+
+    def _copy_spec(self, domain: str, rec: PluginRecord) -> PluginSpec:
+        """`rec`'s source, run as a plugin of `domain`."""
+        return PluginSpec(scope=domain, version=0, source=rec.source, sha256=rec.sha256)
+
+    async def _propose_default(
+        self, rec: PluginRecord, passed: list[tuple[str, str]], cfg: HealerConfig, author: Author
+    ) -> None:
+        """A fix that passed on several (domain, url) keeps one pending `_default` candidate up to date."""
+        if len(passed) < 2:
+            return
+        names = ", ".join(d for d, _ in passed)
+        extra = len(passed) - 1  # the first pass is the fix's own generation gate
+
+        def propose() -> PluginRecord:
+            return self._store.submit(
+                "_default", rec.source, author=author, parent="active",
+                notes=f"proposed _default: passed {names}", confirmations=extra,
             )
-            await self._notify(
-                Notice(
-                    "default_proposed", "_default", f"{prop.ref} passed on {', '.join(passed)}; review it before promoting.",
-                    plugin=prop.ref,
-                ),
-                cfg,
+
+        pending = self._store.pending("_default")
+        if pending is not None and pending.sha256 == rec.sha256:
+            await self._maybe_promote(self._store.confirm("_default", pending.version, extra), cfg)
+            return
+        if any(r.sha256 == rec.sha256 for r in self._store.list("_default")):
+            return
+        if pending is None:
+            await self._maybe_promote(propose(), cfg)
+            return
+        gained = 0
+        lost_on = ""
+        for domain, url in passed:
+            if not url:
+                continue
+            try:
+                spec = self._copy_spec(domain, pending)
+                out = await self._router.replay(url, spec, max_timeout_ms=self._replay_ms(cfg))
+            except Exception:
+                log.exception("replay of %s on %s failed", pending.ref, domain)
+                continue
+            if out.failure == "network":
+                continue
+            if not out.ok:
+                lost_on = domain
+                break
+            gained += 1
+        if not lost_on:
+            if gained:
+                pending = self._store.confirm("_default", pending.version, gained)
+            else:
+                self._store.mark_checked("_default", pending.version)
+            await self._maybe_promote(pending, cfg)
+            return
+        prop = propose()
+        self._store.supersede("_default", prop.version, f"superseded by v{prop.version}: failed on {lost_on}")
+        await self._maybe_promote(prop, cfg)
+
+    async def _pending_first(self, inc: dict, cfg: HealerConfig) -> bool:
+        """Replay a pending candidate on the incident before anything else; True when that solved it."""
+        if not cfg.healer.auto_promote:
+            return False
+        domain, iid, url = inc["domain"], inc["id"], inc["url"]
+        cand = self._store.pending(domain)
+        if cand is not None:
+            out = await self._router.replay(url, cand.spec(), max_timeout_ms=self._replay_ms(cfg))
+            if out.failure == "network":
+                return False
+            if not out.ok:
+                trace_id = (
+                    self._traces.save(
+                        kind="replay",
+                        domain=domain,
+                        url=url,
+                        result=out.result,
+                        failure=out.failure or "",
+                        detail=out.message,
+                        plugin=cand.ref,
+                        incident_id=iid,
+                    )
+                    or ""
+                )
+                self._store.reject(domain, cand.version, note=f"failed on incident #{iid}")
+                self._store.add_attempt(
+                    iid, tier=0, result="replay_failed", scope=domain, version=cand.version,
+                    detail=f"{out.failure}: {out.message}", trace_id=trace_id,
+                )
+                return False
+            confirmed = self._store.confirm(domain, cand.version)
+            new = await self._maybe_promote(confirmed, cfg, iid, force=True)
+            if new is None:
+                return False
+            self._store.add_attempt(
+                iid, tier=0, result="passed", scope=domain, version=cand.version,
+                detail=f"pending candidate {cand.ref}",
             )
+            self._store.update_incident(
+                iid, state="solved", next_attempt_at=None, note=f"pending candidate {cand.ref} passed the replay"
+            )
+            await self._cross(new, cfg, origin_url=url)
+            return True
+        if self._store.resolve(domain).scope != "_default":
+            return False
+        prop = self._store.pending("_default")
+        if prop is None:
+            return False
+        out = await self._router.replay(url, self._copy_spec(domain, prop), max_timeout_ms=self._replay_ms(cfg))
+        if not out.ok:
+            if out.failure != "network":
+                self._store.mark_checked("_default", prop.version)
+            return False
+        r2 = self._store.submit(domain, prop.source, author=prop.author, notes=f"from {prop.ref} (pending _default)")
+        self._store.promote(domain, r2.version)
+        self._store.add_attempt(
+            iid, tier=0, result="passed", scope=domain, version=r2.version, detail=f"pending candidate {prop.ref}"
+        )
+        self._store.update_incident(iid, state="solved", next_attempt_at=None, note=f"healed by pending {prop.ref}")
+        await self._notify(
+            Notice("healed", domain, f"{r2.ref} (copy of {prop.ref}) passed the replay", iid, inc["kind"], r2.ref),
+            cfg,
+        )
+        await self._maybe_promote(self._store.confirm("_default", prop.version), cfg)
+        return True
+
+    async def _confirm_pending(self, cfg: HealerConfig, now: float) -> bool:
+        """Replay at most one due candidate on a recent real URL; True when a replay ran."""
+        if not cfg.healer.auto_promote or now - self._last_confirm < _CONFIRM_GAP_S:
+            return False
+        # No replay needed: the threshold was lowered, or auto-promotion switched back on.
+        for rec in self._store.candidates():
+            if rec.confirmations >= cfg.healer.auto_promote_after:
+                await self._maybe_promote(rec, cfg)
+        busy = {o["domain"] for o in self._store.open_incidents()}
+        for rec in self._store.candidates():
+            checked = rec.checked_at or rec.created
+            if checked > now - cfg.healer.confirm_interval_s:
+                continue
+            if rec.scope == "_default":
+                sites = [
+                    (d, u)
+                    for d, u in self._store.recent_urls()
+                    if d not in busy and cfg.for_domain(d).enabled and self._store.resolve(d).scope == "_default"
+                ]
+                if sites:  # rotate over distinct sites as the count grows
+                    sites = [sites[rec.confirmations % len(sites)]]
+            else:
+                sites = [] if rec.scope in busy else self._store.recent_urls(rec.scope, 1)
+            if not sites or not cfg.for_domain(sites[0][0]).enabled:
+                self._store.mark_checked(rec.scope, rec.version)
+                continue
+            domain, url = sites[0]
+            self._last_confirm = now
+            try:
+                spec = self._copy_spec(domain, rec) if rec.scope == "_default" else rec.spec()
+                out = await self._router.replay(url, spec, max_timeout_ms=self._replay_ms(cfg))
+            except Exception:
+                log.exception("confirmation replay of %s on %s failed", rec.ref, domain)
+                self._store.mark_checked(rec.scope, rec.version)
+                return True
+            if out.failure == "network":
+                self._store.mark_checked(rec.scope, rec.version)
+            elif out.ok:
+                await self._maybe_promote(self._store.confirm(rec.scope, rec.version), cfg)
+            else:
+                self._traces.save(
+                    kind="replay",
+                    domain=domain,
+                    url=url,
+                    result=out.result,
+                    failure=out.failure or "",
+                    detail=out.message,
+                    plugin=rec.ref,
+                )
+                self._store.reject(rec.scope, rec.version, note=f"failed a confirmation replay on {domain}")
+                log.info("%s was rejected: it failed a confirmation replay on %s (%s)", rec.ref, domain, out.failure or "failed")
+            return True
+        return False
 
     async def agent_healed(self, iid: int, rec: PluginRecord) -> None:
         """An agent's plugin (tier 2, MCP) passed the gate: the same follow-ups as an LLM fix."""
@@ -471,7 +671,7 @@ class Healer:
             Notice("healed", rec.scope, f"{rec.ref} from an agent (MCP) passed the replay", iid, inc.get("kind", ""), rec.ref),
             cfg,
         )
-        await self._cross(rec, cfg, author="agent", tier=2)
+        await self._cross(rec, cfg, author="agent", tier=2, origin_url=inc.get("url", ""))
 
     async def _to_manual(self, inc: dict | None, cfg: HealerConfig, why: str) -> None:
         if inc is None:

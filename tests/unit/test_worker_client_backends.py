@@ -31,3 +31,5 @@ async def test_backend_calls_hit_the_worker_endpoints():
         ("POST", "/backends/restart"),
     ]
     assert json.loads(seen[-1][2]) == {"force": True}
+    await client.backend_update("obscura", prerelease=False, background=True)
+    assert json.loads(seen[-1][2]) == {"prerelease": False, "background": True}

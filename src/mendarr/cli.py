@@ -53,7 +53,7 @@ def _parser() -> argparse.ArgumentParser:
     healer.add_parser("check", help="probe the LLM endpoints in the configured order")
     notify = sub.add_parser("notify").add_subparsers(dest="action", required=True)
     notify.add_parser("test", help="send a test notification").add_argument(
-        "--event", default="healed", choices=["healed", "manual", "rollback", "default_proposed", "gave_up", "agent_wanted"]
+        "--event", default="healed", choices=["healed", "manual", "rollback", "auto_promoted", "gave_up", "agent_wanted"]
     )
     return p
 
@@ -145,6 +145,8 @@ def _import(store: PluginStore, args: argparse.Namespace) -> None:
     rec = store.submit(args.scope, source, author=args.author, notes=args.notes)
     if args.activate:
         rec = store.promote(rec.scope, rec.version)
+    else:
+        store.supersede(rec.scope, rec.version)
     print(f"imported {rec.ref} ({rec.status})")
 
 
@@ -159,7 +161,8 @@ def _import_dir(store: PluginStore, d: Path, args: argparse.Namespace) -> None:
         scope = e["scope"]
         source = (d / scope / f"v{e['version']}.py").read_text(encoding="utf-8")
         parent = mapping.get((scope, e["parent"])) if e["parent"] is not None else None
-        rec = store.submit(scope, source, author=e["author"], parent=parent, notes=e["notes"])
+        status = "retired" if e["status"] == "retired" else "candidate"
+        rec = store.submit(scope, source, author=e["author"], parent=parent, notes=e["notes"], status=status)
         mapping[(scope, e["version"])] = rec.version
         if e["status"] == "active":
             activate.append((scope, rec.version))

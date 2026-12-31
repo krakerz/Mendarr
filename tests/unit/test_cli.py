@@ -72,7 +72,7 @@ def test_export_import_roundtrip(run, src, tmp_path, monkeypatch):
     assert run("plugins", "import", str(out_dir), "--activate")[0] == 0
     recs = {(r["scope"], r["version"]): r for r in json.loads(run("plugins", "list", "--json")[1])}
     assert recs[("a.org", 2)]["status"] == "active" and recs[("a.org", 2)]["parent"] == 1
-    assert recs[("a.org", 1)]["status"] == "candidate"
+    assert recs[("a.org", 1)]["status"] == "retired"  # history is never re-imported as a candidate (auto-promote)
 
 
 def test_incidents_empty(run):

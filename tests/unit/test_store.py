@@ -252,3 +252,125 @@ def test_delete_incident_only_when_closed(store):
     store.update_incident(iid, state="gave_up")
     assert store.delete_incident(iid) is True
     assert store.incident(iid) is None
+
+
+def _status(store, scope):
+    return {r.version: r.status for r in store.list(scope)}
+
+
+def test_migration_supersedes_candidate_piles(store, tmp_path):
+    for _ in range(3):
+        store.submit("_default", SRC)
+    store.submit("x.org", SRC, notes="")
+    store.submit("x.org", SRC2)
+    store._conn.execute("PRAGMA user_version = 0")
+    store._conn.commit()
+    store.close()
+
+    again = PluginStore.open(tmp_path, policy=POLICY)
+    assert _status(again, "_default") == {1: "active", 2: "rejected", 3: "rejected", 4: "candidate"}
+    assert _status(again, "x.org") == {1: "rejected", 2: "candidate"}
+    assert again.get("_default", 2).notes == "n; superseded by v4"
+    assert again.get("x.org", 1).notes == "superseded by v2"
+    assert again._conn.execute("PRAGMA user_version").fetchone()[0] == 1
+    again.submit("x.org", PW)
+    again.close()
+
+    third = PluginStore.open(tmp_path, policy=POLICY)
+    assert _status(third, "x.org") == {1: "rejected", 2: "candidate", 3: "candidate"}
+    third.close()
+
+
+def test_migration_adds_columns_to_old_database(tmp_path):
+    s = PluginStore.open(tmp_path, policy=POLICY)
+    s.submit("x.org", SRC)
+    for col in ("confirmations", "checked_at"):
+        s._conn.execute(f"ALTER TABLE plugins DROP COLUMN {col}")
+    s._conn.commit()
+    s.close()
+
+    again = PluginStore.open(tmp_path, policy=POLICY)
+    rec = again.get("x.org", 1)
+    assert (rec.confirmations, rec.checked_at) == (0, None)
+    again.close()
+
+
+def test_confirm_and_mark_checked(store):
+    a = store.submit("x.org", SRC)
+    assert a.confirmations == 0 and a.checked_at == a.created
+    b = store.confirm("x.org", 1, 2)
+    assert b.confirmations == 2 and b.checked_at > a.checked_at
+    store.mark_checked("x.org", 1)
+    c = store.get("x.org", 1)
+    assert c.confirmations == 2 and c.checked_at > b.checked_at
+    assert store.confirm("_default", 1).confirmations == 0
+    with pytest.raises(StoreError, match="unknown plugin"):
+        store.confirm("x.org", 9)
+
+
+def test_submit_confirmations_and_retired_status(store):
+    a = store.submit("x.org", SRC, confirmations=2)
+    b = store.submit("x.org", SRC2, status="retired")
+    assert (a.confirmations, b.status) == (2, "retired")
+    assert store.pending("x.org") == a
+
+
+def test_pending_and_candidates_order(store):
+    assert store.pending("x.org") is None
+    store.submit("x.org", SRC)
+    store.submit("x.org", SRC2)
+    store.submit("y.org", SRC)
+    assert store.pending("x.org").version == 2
+    store.mark_checked("x.org", 1)
+    assert [r.ref for r in store.candidates()] == ["x.org@v2", "y.org@v1", "x.org@v1"]
+
+
+def test_auto_promote_rewrites_parent(store):
+    store.promote("x.org", store.submit("x.org", SRC).version)
+    store.submit("x.org", SRC2, parent=None)
+    rec, prev = store.auto_promote("x.org", 2)
+    assert (rec.version, rec.status, rec.parent, prev) == (2, "active", 1, 1)
+    assert store.auto_promote("x.org", 2) is None  # already active
+    assert store.rollback("x.org").version == 1
+    store.submit("x.org", PW)
+    store.reject("x.org", 3)
+    assert store.auto_promote("x.org", 3) is None
+    assert store.auto_promote("x.org", 9) is None
+    store.submit("y.org", SRC)
+    assert store.auto_promote("y.org", 1)[1] is None
+
+
+def test_promote_rejects_older_candidates_only(store):
+    for src in (SRC, SRC2, PW, SRC):
+        store.submit("x.org", src)
+    store.promote("x.org", 3)
+    assert _status(store, "x.org") == {1: "rejected", 2: "rejected", 3: "active", 4: "candidate"}
+    assert store.get("x.org", 2).notes == "second; superseded by v3 (promoted)"
+
+
+def test_reject_note_and_supersede(store):
+    store.submit("x.org", SRC, notes="")
+    store.submit("x.org", SRC2)
+    store.submit("x.org", PW)
+    assert store.reject("x.org", 2, note="x").notes == "second; x"
+    assert store.supersede("x.org", 3) == [1]
+    assert store.get("x.org", 1).notes == "superseded by v3"
+    assert store.get("x.org", 3).status == "candidate"
+
+
+def test_recent_urls(store):
+    for domain, url in (("a.com", "http://a.com/1"), ("b.com", "http://b.com/"), ("c.com", "")):
+        store.note_failure(domain, kind="cf_loop", url=url, trace_id="", plugin="_default@v1")
+    store.resolve_domain("b.com", "done")
+    store.resolve_domain("a.com", "done")
+    store.note_failure("a.com", kind="cf_loop", url="http://a.com/2", trace_id="", plugin="_default@v1")
+    # newest a.com incident still open: left out until it is solved
+    assert store.recent_urls() == [("b.com", "http://b.com/")]
+    store.resolve_domain("a.com", "done")
+    store.note_failure("d.com", kind="cf_loop", url="http://d.com/", trace_id="", plugin="_default@v1")
+    store.update_incident(next(i["id"] for i in store.incidents() if i["domain"] == "d.com"), state="gave_up")
+    assert [d for d, _ in store.recent_urls()] == ["a.com", "b.com"]  # gave_up d.com is left out
+    assert store.recent_urls() == [("a.com", "http://a.com/2"), ("b.com", "http://b.com/")]
+    assert store.recent_urls("b.com") == [("b.com", "http://b.com/")]
+    assert store.recent_urls(limit=1) == [("a.com", "http://a.com/2")]
+    assert store.recent_urls("c.com") == []

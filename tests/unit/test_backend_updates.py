@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import io
 import json
@@ -10,7 +11,7 @@ import pytest
 
 from mendarr.config import Settings
 from mendarr.worker import backend_updates
-from mendarr.worker.backend_updates import BackendUpdater, camoufox_overlay
+from mendarr.worker.backend_updates import UPDATABLE, BackendUpdater, camoufox_overlay
 
 DL = "https://github.com/h4ckf0r0day/obscura/releases/download/v1.2.0/obscura-x86_64-linux.tar.gz"
 
@@ -170,6 +171,11 @@ async def test_camoufox_update_pending_restart(tmp_path):
     assert camoufox_overlay(Settings(backends_dir=str(tmp_path))) is not None
     manifest = json.loads((tmp_path / "camoufox" / "current" / "MANIFEST.json").read_text())
     assert sorted(manifest["files"]) == ["camoucat/config.json"]
+    cur = tmp_path / "camoufox" / "current"  # Mesa's shader cache lands in XDG_CACHE_HOME at run time
+    for d in ("mesa_shader_cache_db", "mesa_shader_cache/ab"):
+        (cur / d).mkdir(parents=True)
+        (cur / d / "marker").write_text("x")
+    assert camoufox_overlay(Settings(backends_dir=str(tmp_path))) is not None
     again = await up.update("camoufox")  # waits for the restart: no second download
     assert again.state == "pending_restart" and len(calls) == 2 and restarts == [1]
 
@@ -323,11 +329,11 @@ async def test_patchright_cft_stable_and_beta(tmp_path, monkeypatch):
         "channels": {
             "Stable": {
                 "version": "136.0.7103.92",
-                "downloads": {"chrome": [{"platform": plat, "url": f"https://storage.googleapis.com/cft/{folder}-stable.zip"}]},
+                "downloads": {"chrome": [{"platform": plat, "url": f"https://storage.googleapis.com/chrome-for-testing-public/{folder}-stable.zip"}]},
             },
             "Beta": {
                 "version": "137.0.7151.15",
-                "downloads": {"chrome": [{"platform": plat, "url": f"https://storage.googleapis.com/cft/{folder}-beta.zip"}]},
+                "downloads": {"chrome": [{"platform": plat, "url": f"https://storage.googleapis.com/chrome-for-testing-public/{folder}-beta.zip"}]},
             },
         }
     }
@@ -345,8 +351,11 @@ async def test_patchright_cft_stable_and_beta(tmp_path, monkeypatch):
         request_restart=lambda: None,
         transport=httpx.MockTransport(handler),
     )
-    assert await up._latest_patchright(prerelease=False) == "136.0.7103.92"
+    monkeypatch.setattr(backend_updates, "patchright_pinned", lambda: "136.0.7100.1")
+    assert await up._latest_patchright(prerelease=False) == "136.0.7103.92"  # same major as the pin
     assert await up._latest_patchright(prerelease=True) == "137.0.7151.15"
+    monkeypatch.setattr(backend_updates, "patchright_pinned", lambda: "135.0.7049.0")
+    assert await up._latest_patchright(prerelease=False) == "135.0.7049.0"  # newer major: keep the pin
     st = await up.update("patchright", prerelease=True)
     assert st.state == "idle" and st.installed == "137.0.7151.15" and st.source == "updated"
     exe = backend_updates.patchright_overlay(Settings(backends_dir=str(tmp_path)))
@@ -412,24 +421,167 @@ def test_byob_custom_precedence_all_backends(tmp_path):
         assert not by_name[name].updatable
 
 
-async def test_bootstrap_installs_only_default_backend(tmp_path, monkeypatch):
+def _boot_updater(tmp_path, monkeypatch, default, installed=(), restart_on=("camoufox",)):
     updated: list[str] = []
     up = BackendUpdater(
-        Settings(backends_dir=str(tmp_path), default_backend="obscura"),
+        Settings(backends_dir=str(tmp_path), default_backend=default),
         Pool(),
         is_idle=lambda: True,
         request_restart=lambda: None,
     )
-    monkeypatch.setattr(up, "is_installed", lambda name: False)
+    monkeypatch.setattr(up, "is_installed", lambda name: name in installed)
 
     async def fake_update(name, prerelease=None):
         updated.append(name)
+        if name in restart_on:
+            up._info[name]["state"] = "pending_restart"
         return up._status(name)
 
     monkeypatch.setattr(up, "update", fake_update)
-    up.start()
-    assert up._bootstrap_task is not None
-    await up._bootstrap_task
-    await up.stop()
-    assert updated == ["obscura"]
+    return up, updated
 
+
+async def _run_boot(up):
+    up.start()
+    if up._bootstrap_task is not None:
+        await up._bootstrap_task
+    await up.stop()
+
+
+async def test_bootstrap_installs_every_missing_backend_default_first(tmp_path, monkeypatch):
+    up, updated = _boot_updater(tmp_path, monkeypatch, "obscura")
+    await _run_boot(up)
+    assert updated == ["obscura", "patchright", "camoufox"]
+
+
+async def test_bootstrap_stops_after_a_restarting_default(tmp_path, monkeypatch):
+    up, updated = _boot_updater(tmp_path, monkeypatch, "camoufox")
+    await _run_boot(up)
+    assert updated == ["camoufox"]
+
+
+async def test_bootstrap_after_restart_installs_the_rest(tmp_path, monkeypatch):
+    up, updated = _boot_updater(tmp_path, monkeypatch, "camoufox", installed=("camoufox",))
+    await _run_boot(up)
+    assert updated == ["obscura", "patchright"]
+
+
+async def test_bootstrap_skips_installed_backends(tmp_path, monkeypatch):
+    up, updated = _boot_updater(tmp_path, monkeypatch, "patchright", installed=("obscura",), restart_on=())
+    await _run_boot(up)
+    assert updated == ["patchright", "camoufox"]
+
+
+async def test_bootstrap_does_nothing_when_all_installed(tmp_path, monkeypatch):
+    up, updated = _boot_updater(tmp_path, monkeypatch, "camoufox", installed=UPDATABLE)
+    up.start()
+    assert up._bootstrap_task is None
+    await up.stop()
+    assert updated == []
+
+
+
+async def test_patchright_stable_of_other_major_uses_pinned_install(tmp_path, monkeypatch):
+    plat = backend_updates._cft_platform()
+    cft_json = {"channels": {"Stable": {"version": "140.0.1.1", "downloads": {"chrome": [
+        {"platform": plat, "url": "https://storage.googleapis.com/chrome-for-testing-public/x.zip"}]}}}}
+    calls = []
+
+    async def run(cmd, *, env, timeout):
+        calls.append(cmd)
+        chrome = Path(env["PLAYWRIGHT_BROWSERS_PATH"]) / "chromium-1260" / "chrome-linux64" / "chrome"
+        chrome.parent.mkdir(parents=True)
+        chrome.write_bytes(b"#!/bin/sh\n")
+        chrome.chmod(0o755)
+        return 0, "installed"
+
+    monkeypatch.setattr(backend_updates, "patchright_pinned", lambda: "139.0.2.2")
+    up = BackendUpdater(
+        Settings(backends_dir=str(tmp_path)), Pool(), is_idle=lambda: True, request_restart=lambda: None,
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, json=cft_json)), run=run,
+    )
+    st = await up.update("patchright", prerelease=False)
+    assert calls == [["patchright", "install", "chromium"]]
+    assert st.state == "idle" and st.installed == "139.0.2.2"
+
+
+async def test_cft_download_outside_google_bucket_is_refused(tmp_path):
+    plat = backend_updates._cft_platform()
+    cft_json = {"channels": {"Stable": {"version": "1.0", "downloads": {"chrome": [
+        {"platform": plat, "url": "https://evil.example/chrome.zip"}]}}}}
+    up = BackendUpdater(
+        Settings(backends_dir=str(tmp_path)), Pool(), is_idle=lambda: True, request_restart=lambda: None,
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, json=cft_json)),
+    )
+    with pytest.raises(RuntimeError, match="chrome-for-testing-public"):
+        await up._latest_cft()
+
+
+async def test_download_progress_and_reset(tmp_path):
+    data = tarball()
+
+    async def body():
+        yield data[:10]
+        seen.append(up._status("obscura"))  # mid-download
+        yield data[10:]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.github.com":
+            return httpx.Response(200, json=release(digest="sha256:" + hashlib.sha256(data).hexdigest()))
+        return httpx.Response(200, content=body(), headers={"content-length": str(len(data))})
+
+    seen: list = []
+    up, _, _ = make(tmp_path)
+    up._transport = httpx.MockTransport(handler)
+
+    async def smoke(binary):
+        seen.append(up._status("obscura"))
+
+    up._smoke_obscura = smoke
+    st = await up.update("obscura")
+    mid, smoking = seen
+    assert (mid.phase, mid.done_bytes, mid.total_bytes) == ("downloading", 10, len(data))
+    assert mid.progress == pytest.approx(10 / len(data)) and mid.state == "updating"
+    assert (smoking.phase, smoking.progress, smoking.total_bytes) == ("smoke test", None, 0)
+    assert (st.state, st.phase, st.progress, st.done_bytes, st.total_bytes) == ("idle", "", None, 0, 0)
+
+
+async def test_download_without_length_is_indeterminate(tmp_path):
+    seen: list = []
+
+    async def body():
+        yield b"abc"
+        seen.append(up._status("obscura"))
+
+    up, _, _ = make(tmp_path)
+    up._transport = httpx.MockTransport(lambda req: httpx.Response(200, content=body()))
+    await up._download("obscura", "https://example/x", tmp_path / "x", "")
+    assert (seen[0].done_bytes, seen[0].total_bytes, seen[0].progress) == (3, 0, None)
+
+
+async def test_background_update_returns_at_once(tmp_path):
+    up, pool, _ = make(tmp_path)
+    release_smoke = asyncio.Event()
+
+    async def smoke(binary):
+        await release_smoke.wait()
+
+    up._smoke_obscura = smoke
+    st = up.start_update("obscura")
+    assert st.state == "updating" and pool.retired == []
+    task = up._update_tasks["obscura"]
+    assert up.start_update("obscura").state == "updating" and up._update_tasks["obscura"] is task
+    release_smoke.set()
+    await task
+    assert up._status("obscura").state == "idle" and pool.retired == ["obscura"]
+    with pytest.raises(KeyError):
+        up.start_update("nope")
+
+
+async def test_background_update_failure_is_reported_and_reset(tmp_path):
+    up, _, _ = make(tmp_path, rel=release(digest="sha256:" + "0" * 64))
+    up.start_update("obscura")
+    await up._update_tasks["obscura"]
+    st = up._status("obscura")
+    assert st.state == "failed" and "sha256" in st.error and (st.phase, st.total_bytes) == ("", 0)
+    await up.stop()

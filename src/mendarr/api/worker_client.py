@@ -57,7 +57,9 @@ class WorkerClient(Protocol):
     async def egress(self) -> EgressInfo: ...
     async def backends(self) -> BackendsState: ...
     async def backends_check(self, prereleases: dict[str, bool] | None = None) -> BackendsState: ...
-    async def backend_update(self, name: str, prerelease: bool | None = None) -> BackendStatus: ...
+    async def backend_update(
+        self, name: str, prerelease: bool | None = None, background: bool = False
+    ) -> BackendStatus: ...
     async def backend_revert(self, name: str) -> BackendStatus: ...
     async def backends_restart(self, force: bool = False) -> BackendRestartResult: ...
     async def manual_start(self, req: ManualStart) -> ManualStarted: ...
@@ -133,11 +135,16 @@ class HttpWorkerClient:
         body = {"prereleases": prereleases} if prereleases is not None else None
         return BackendsState.model_validate(await self._call("POST", "/backends/check", timeout=60, json=body))
 
-    async def backend_update(self, name: str, prerelease: bool | None = None) -> BackendStatus:
-        # camoufox: fetch + smoke launch of a full browser build
-        body = {"prerelease": prerelease} if prerelease is not None else None
+    async def backend_update(
+        self, name: str, prerelease: bool | None = None, background: bool = False
+    ) -> BackendStatus:
+        body: dict[str, bool] = {} if prerelease is None else {"prerelease": prerelease}
+        if background:
+            body["background"] = True
+        # waiting for the end: camoufox is a fetch + smoke launch of a full browser build
+        timeout = 30 if background else 1200
         return BackendStatus.model_validate(
-            await self._call("POST", f"/backends/{quote(name, safe='')}/update", timeout=1200, json=body)
+            await self._call("POST", f"/backends/{quote(name, safe='')}/update", timeout=timeout, json=body or None)
         )
 
     async def backend_revert(self, name: str) -> BackendStatus:

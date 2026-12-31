@@ -349,6 +349,17 @@ async def test_solve_without_default_backend_hook(router, worker):
     assert worker.calls_of("solve")[0].default_backend is None
 
 
+async def test_solve_carries_webgl_for_the_domain(worker, cache):
+    r = Router(Settings(), worker, cache, webgl=lambda d: d == "example.com")
+    await r.request(params())
+    assert worker.calls_of("solve")[0].webgl is True
+
+
+async def test_solve_without_webgl_hook(router, worker):
+    await router.request(params())
+    assert worker.calls_of("solve")[0].webgl is None
+
+
 SPEC = PluginSpec(scope="example.com", version=2, source="META = {}\n", sha256="x")
 
 

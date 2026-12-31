@@ -64,6 +64,8 @@ class Settings(BaseSettings):
     # Camoufox language, e.g. en-US; empty = the exit country's main language (geoip) or Camoufox's default
     locale: str = ""
     click_backend: Literal["auto", "xdotool", "mouse"] = "auto"
+    # GPU for patchright WebGL: auto = use /dev/dri/renderD* when readable, on = always pass the GPU flags, off = never
+    gpu: Literal["auto", "on", "off"] = "auto"
 
     # worker: upstream proxy for all outbound traffic (browsers, cookie check, egress lookup); empty = direct
     proxy_url: str = Field("", validation_alias=_env("PROXY_URL"))

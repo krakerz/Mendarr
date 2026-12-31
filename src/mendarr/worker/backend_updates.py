@@ -4,8 +4,10 @@ mounts live under `settings.backends_dir/<name>/custom/`."""
 
 import asyncio
 import contextlib
+import functools
 import hashlib
 import importlib.metadata
+import json
 import logging
 import os
 import platform
@@ -33,6 +35,8 @@ OBSCURA_DOWNLOAD_PREFIX = "https://github.com/h4ckf0r0day/obscura/releases/downl
 OBSCURA_VERSION_FILE = Path("/usr/local/share/mendarr/obscura.version")  # written by the image build
 MAX_DOWNLOAD = 200 * 1024 * 1024
 MAX_CFT_DOWNLOAD = 500 * 1024 * 1024
+# Chrome for Testing publishes no checksums: HTTPS from Google's own bucket is what an archive is trusted on
+CFT_DOWNLOAD_PREFIX = "https://storage.googleapis.com/chrome-for-testing-public/"
 AUTO_FIRST_DELAY_S = 600.0
 UPDATABLE = ("obscura", "camoufox", "patchright")
 Source = Literal["custom", "updated", "built-in", "missing"]
@@ -97,6 +101,21 @@ def _cft_platform() -> str:
     raise RuntimeError(f"no Chrome for Testing build for architecture {machine}")
 
 
+def patchright_pinned() -> str:
+    """The Chromium version the installed patchright driver was built for (its browsers.json), "" = unknown."""
+    try:
+        import patchright
+
+        data = json.loads((Path(patchright.__file__).parent / "driver" / "package" / "browsers.json").read_text())
+        return next(str(b.get("browserVersion") or "") for b in data["browsers"] if b.get("name") == "chromium")
+    except Exception:
+        return ""
+
+
+def _major(version: str) -> str:
+    return version.split(".", 1)[0]
+
+
 def patchright_executable(root: Path) -> Path | None:
     """Executable chrome binary for a patchright root (either the binary itself or a browsers dir)."""
     if root.is_file() and os.access(root, os.X_OK):
@@ -142,7 +161,8 @@ def patchright_overlay(settings: Settings) -> Path | None:
     return patchright_executable(root) if integrity._CHECKED[key] else None
 
 
-CAMOUFOX_CACHE_PREFIXES = ("camoucat/fontconfig/", "camoufox/fontconfig/", "camoucore/", "fontconfig/")
+# caches the browser writes under XDG_CACHE_HOME at run time (Mesa: mesa_shader_cache/ and mesa_shader_cache_db/)
+CAMOUFOX_CACHE_PREFIXES = ("camoucat/fontconfig/", "camoufox/fontconfig/", "camoucore/", "fontconfig/", "mesa_shader_cache")
 
 
 def camoufox_overlay(settings: Settings) -> Path | None:
@@ -217,8 +237,10 @@ class BackendUpdater:
         self._base = Path(settings.backends_dir) if settings.backends_dir else None
         self._locks = {n: asyncio.Lock() for n in UPDATABLE}
         self._info: dict[str, dict] = {
-            n: {"state": "idle", "error": "", "latest": "", "via": "", "checked_at": 0.0} for n in UPDATABLE
+            n: {"state": "idle", "error": "", "latest": "", "via": "", "checked_at": 0.0, "phase": "", "done": 0, "total": 0}
+            for n in UPDATABLE
         }
+        self._update_tasks: dict[str, asyncio.Task] = {}  # background updates
         self._camoufox_installed = ""
         self._asset: dict[str, str] = {}  # obscura: url / digest of the last check
         self._task: asyncio.Task | None = None
@@ -259,9 +281,10 @@ class BackendUpdater:
         """(version in use, source)."""
         if patchright_custom(self._settings) is not None:
             return "custom", "custom"
-        pkg_ver = ""
-        with contextlib.suppress(importlib.metadata.PackageNotFoundError):
-            pkg_ver = importlib.metadata.version("patchright")
+        pkg_ver = patchright_pinned()  # a Chromium version, comparable with `latest`
+        if not pkg_ver:
+            with contextlib.suppress(importlib.metadata.PackageNotFoundError):
+                pkg_ver = importlib.metadata.version("patchright")
         if self._base is not None and patchright_overlay(self._settings) is not None:
             cur = _link_target(self._base / "patchright" / "current")
             ver = ""
@@ -308,7 +331,15 @@ class BackendUpdater:
             error=info["error"] or integrity.FAILED.get(name, ""),
             updatable=self._base is not None and source != "custom",
             can_revert=source == "updated",
+            phase=info["phase"],
+            progress=min(info["done"] / info["total"], 1.0) if info["total"] else None,
+            done_bytes=info["done"],
+            total_bytes=info["total"],
         )
+
+    def _progress(self, name: str, phase: str, done: int = 0, total: int = 0) -> None:
+        """Record where an update is (also called from the install threads)."""
+        self._info[name].update(phase=phase, done=done, total=total)
 
     def state(self) -> BackendsState:
         s = self._settings
@@ -360,9 +391,11 @@ class BackendUpdater:
                     info["latest"] = await self._latest_camoufox(prerelease=pre)
                 else:
                     info["latest"] = await self._latest_patchright(prerelease=pre)
-                info["error"], info["state"] = "", "idle"
+                if info["state"] == "checking":  # an update may have started meanwhile
+                    info["error"], info["state"] = "", "idle"
             except Exception as e:
-                info["error"], info["state"] = f"check failed: {_short(e)}", "failed"
+                if info["state"] == "checking":
+                    info["error"], info["state"] = f"check failed: {_short(e)}", "failed"
             info["checked_at"] = time.time()
         return self.state()
 
@@ -451,21 +484,51 @@ class BackendUpdater:
         dl_url = str(entry.get("url") or "") if entry else ""
         if not version or not dl_url:
             raise RuntimeError(f"no Chrome for Testing {channel} build for {plat}")
+        if not dl_url.startswith(CFT_DOWNLOAD_PREFIX):
+            raise RuntimeError("refusing a Chrome for Testing download outside Google's chrome-for-testing-public bucket")
+        return version, dl_url
+
+    async def _cft_for_patchright(self, prerelease: bool) -> tuple[str, str] | None:
+        """The Chrome for Testing build to install, or None = use the build patchright pins (`patchright install`).
+        Without pre-releases only a Stable build of the pinned major version qualifies: a newer major can speak a
+        protocol the patchright driver doesn't know yet."""
+        if not self._settings.chrome_for_testing_url:
+            return None
+        try:
+            version, dl_url = await self._latest_cft(prerelease=prerelease)
+        except Exception as e:
+            log.info("Chrome for Testing check failed: %s", _short(e))
+            return None
+        pinned = patchright_pinned()
+        if not prerelease and pinned and _major(version) != _major(pinned):
+            log.info("Chrome for Testing %s is not patchright's Chromium %s line; keeping the pinned build", version, pinned)
+            return None
         return version, dl_url
 
     async def _latest_patchright(self, prerelease: bool = False) -> str:
-        if self._settings.chrome_for_testing_url:
-            try:
-                version, _ = await self._latest_cft(prerelease=prerelease)
-                return version
-            except Exception as e:
-                log.info("Chrome for Testing check failed: %s", _short(e))
+        cft = await self._cft_for_patchright(prerelease)
+        if cft is not None:
+            return cft[0]
+        if pinned := patchright_pinned():
+            return pinned
         try:
             return importlib.metadata.version("patchright")
         except importlib.metadata.PackageNotFoundError as e:
             raise RuntimeError("patchright package is not installed") from e
 
     # -- update / revert ---------------------------------------------------------------------------------
+
+    def start_update(self, name: str, prerelease: bool | None = None) -> BackendStatus:
+        """Run `update` as a background task and return the status at once."""
+        if name not in UPDATABLE or self._base is None:
+            raise KeyError(name)
+        info = self._info[name]
+        task = self._update_tasks.get(name)
+        running = self._locks[name].locked() or (task is not None and not task.done())
+        if not running and info["state"] != "pending_restart":
+            info["state"], info["error"] = "updating", ""  # before the task's first step, so callers see it
+            self._update_tasks[name] = asyncio.create_task(self.update(name, prerelease=prerelease))
+        return self._status(name)
 
     async def update(self, name: str, prerelease: bool | None = None) -> BackendStatus:
         if name not in UPDATABLE or self._base is None:
@@ -499,6 +562,8 @@ class BackendUpdater:
                 else:
                     log.info("camoufox build downloaded; the worker restarts to load it")
                     self._request_restart()
+            finally:
+                self._progress(name, "")
         return self._status(name)
 
     async def _update_obscura(self, prerelease: bool | None = None) -> None:
@@ -516,10 +581,13 @@ class BackendUpdater:
         staging.mkdir(parents=True)
         try:
             archive = staging / "a.tar.gz"
-            await self._download(url, archive, digest)
+            await self._download("obscura", url, archive, digest)
+            self._progress("obscura", "extracting")
             self._extract(archive, staging)
             archive.unlink()
+            self._progress("obscura", "smoke test")
             await self._smoke_obscura(staging / "obscura")
+            self._progress("obscura", "installing")
             (staging / "VERSION").write_text(tag + "\n")
             integrity.write_manifest(staging, tag, only=["obscura"])
             versions = base / "versions"
@@ -536,7 +604,7 @@ class BackendUpdater:
             raise
         self._pool.retire("obscura")
 
-    async def _download(self, url: str, dest: Path, digest: str, *, max_bytes: int = MAX_DOWNLOAD) -> None:
+    async def _download(self, name: str, url: str, dest: Path, digest: str, *, max_bytes: int = MAX_DOWNLOAD) -> None:
         h = hashlib.sha256()
         size = 0
         async with httpx.AsyncClient(transport=self._transport, timeout=60.0, follow_redirects=True) as client:
@@ -544,6 +612,10 @@ class BackendUpdater:
                 resp.raise_for_status()
                 if resp.url.scheme != "https":
                     raise RuntimeError("download left https")
+                length = resp.headers.get("content-length", "")
+                # a compressed transfer's length doesn't count the bytes written here
+                total = int(length) if length.isdigit() and "content-encoding" not in resp.headers else 0
+                self._progress(name, "downloading", 0, total)
                 with dest.open("wb") as f:
                     async for chunk in resp.aiter_bytes():
                         size += len(chunk)
@@ -551,6 +623,7 @@ class BackendUpdater:
                             raise RuntimeError(f"download is larger than {max_bytes // (1024 * 1024)} MB")
                         h.update(chunk)
                         f.write(chunk)
+                        self._progress(name, "downloading", size, total)
         if digest.startswith("sha256:") and h.hexdigest() != digest[7:].lower():
             raise RuntimeError("sha256 of the download does not match the release's digest")
 
@@ -611,6 +684,7 @@ class BackendUpdater:
         staging.mkdir(parents=True)
         try:
             env = {**os.environ, "XDG_CACHE_HOME": str(staging)}
+            report = functools.partial(self._progress, "camoufox")
             installed = False
             errors: list[str] = []
             for label, via, url in (
@@ -623,7 +697,9 @@ class BackendUpdater:
                     build = await asyncio.to_thread(
                         camoufox_mirror.latest, url, self._transport, prerelease=pre  # type: ignore[arg-type]
                     )
-                    await asyncio.to_thread(camoufox_mirror.install, build, staging, self._transport)
+                    await asyncio.to_thread(
+                        camoufox_mirror.install, build, staging, self._transport, report=report
+                    )
                 except Exception as e:
                     log.info("%s install failed: %s", label, _short(e))
                     errors.append(f"{label}: {_short(e)}")
@@ -632,17 +708,21 @@ class BackendUpdater:
                     installed = True
                     break
             if not installed:
+                self._progress("camoufox", "installing")
                 code, out = await self._run(["camoucat", "fetch"], env=env, timeout=900)
                 if code != 0 or _camoufox_install_dir(staging) is None:
                     prefix = f"{'; '.join(errors)}; " if errors else ""
                     raise RuntimeError(f"{prefix}camoucat fetch failed: {_tail(out)}")
                 self._info["camoufox"]["via"] = ""
+            self._progress("camoufox", "smoke test")
             code, out = await self._run(["mendarr-worker", "smoke"], env=env, timeout=180)
             if code != 0 or "Firefox" not in _tail(out):
                 raise RuntimeError(f"the new Camoucat build failed its test launch: {_tail(out)}")
+            self._progress("camoufox", "verifying")
             await asyncio.to_thread(
                 integrity.write_manifest, staging, stamp, ignore_prefixes=CAMOUFOX_CACHE_PREFIXES
             )
+            self._progress("camoufox", "installing")
             versions = base / "versions"
             versions.mkdir(exist_ok=True)
             old = _link_target(base / "current")
@@ -665,11 +745,13 @@ class BackendUpdater:
         staging.mkdir(parents=True)
         try:
             ver = ""
-            if self._settings.chrome_for_testing_url:
+            cft = await self._cft_for_patchright(pre)
+            if cft is not None:
                 try:
-                    cft_ver, dl_url = await self._latest_cft(prerelease=pre)
+                    cft_ver, dl_url = cft
                     archive = staging / "chrome.zip"
-                    await self._download(dl_url, archive, "", max_bytes=MAX_CFT_DOWNLOAD)
+                    await self._download("patchright", dl_url, archive, "", max_bytes=MAX_CFT_DOWNLOAD)
+                    self._progress("patchright", "extracting")
                     await asyncio.to_thread(self._extract_zip, archive, staging)
                     archive.unlink(missing_ok=True)
                     if patchright_executable(staging) is None:
@@ -681,15 +763,20 @@ class BackendUpdater:
                     staging.mkdir(parents=True)
             if not ver:
                 env = {**os.environ, "PLAYWRIGHT_BROWSERS_PATH": str(staging)}
+                self._progress("patchright", "installing")
                 code, out = await self._run(["patchright", "install", "chromium"], env=env, timeout=900)
                 if code != 0 or patchright_executable(staging) is None:
                     raise RuntimeError(f"patchright install chromium failed: {_tail(out)}")
-                try:
-                    ver = importlib.metadata.version("patchright")
-                except importlib.metadata.PackageNotFoundError:
-                    ver = next((p.name for p in sorted(staging.glob("chromium-*"), reverse=True)), stamp)
+                ver = patchright_pinned()
+                if not ver:
+                    try:
+                        ver = importlib.metadata.version("patchright")
+                    except importlib.metadata.PackageNotFoundError:
+                        ver = next((p.name for p in sorted(staging.glob("chromium-*"), reverse=True)), stamp)
             (staging / "VERSION").write_text(ver + "\n")
+            self._progress("patchright", "verifying")
             await asyncio.to_thread(integrity.write_manifest, staging, ver)
+            self._progress("patchright", "installing")
             versions = base / "versions"
             versions.mkdir(exist_ok=True)
             old = _link_target(base / "current")
@@ -733,14 +820,24 @@ class BackendUpdater:
         if self._settings.backend_auto_update and self._base is not None and self._task is None:
             self._task = asyncio.create_task(self._auto_loop())
         if self._base is not None and self._bootstrap_task is None:
-            default = self._settings.default_backend
-            if not self.is_installed(default):
-                self._bootstrap_task = asyncio.create_task(self._bootstrap_default(default))
+            missing = self._bootstrap_order()
+            if missing:
+                self._bootstrap_task = asyncio.create_task(self._bootstrap(missing))
 
-    async def _bootstrap_default(self, name: str) -> None:
-        log.info("default backend %s is missing; downloading in background", name)
-        st = await self.update(name)
-        log.info("bootstrap %s: %s %s", name, st.state, st.error)
+    def _bootstrap_order(self) -> list[str]:
+        """Missing backends to download at startup: the default first, camoufox (which restarts the worker) last."""
+        default = self._settings.default_backend
+        rest = sorted((n for n in UPDATABLE if n != default), key=lambda n: n == "camoufox")
+        order = ([default] if default in UPDATABLE else []) + rest
+        return [n for n in order if not self.is_installed(n)]
+
+    async def _bootstrap(self, names: list[str]) -> None:
+        for name in names:
+            log.info("backend %s is missing; downloading in background", name)
+            st = await self.update(name)
+            log.info("bootstrap %s: %s %s", name, st.state, st.error)
+            if st.state == "pending_restart":
+                return  # the worker restarts now; the next start downloads whatever is still missing
 
     async def stop(self) -> None:
         for attr in ("_task", "_bootstrap_task"):
@@ -750,6 +847,11 @@ class BackendUpdater:
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
                 setattr(self, attr, None)
+        for task in self._update_tasks.values():
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        self._update_tasks.clear()
 
     async def _auto_loop(self) -> None:
         interval = max(parse_duration(self._settings.backend_update_interval), MIN_UPDATE_S)

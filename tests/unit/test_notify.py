@@ -46,6 +46,17 @@ async def test_discord_ping():
     await n.aclose()
 
 
+async def test_no_ping_notice():
+    seen, h = recorder(204)
+    n = notifier(h)
+    cfg = NotifyConfig(discord_webhook="http://discord.test/hook", discord_ping="@here")
+    res = await n.send(cfg, Notice("auto_promoted", "_default", "m", ping=False), channels=("discord",))
+    assert res == {"discord": True}
+    body = json.loads(seen[0].content)
+    assert "content" not in body and body["embeds"][0]["title"] == "Plugin auto-promoted: _default"
+    await n.aclose()
+
+
 async def test_discord_ping_with_screenshot():
     seen, h = recorder()
     n = notifier(h)

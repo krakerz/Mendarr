@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import pytest
 from fakeworker import UA, FakeWorker, clearance_cookie, snapshot
 
+from mendarr.api.worker_client import WorkerUnavailable
 from mendarr.config import Settings
 from mendarr.core.cookies import CookieCache
 from mendarr.core.router import Router, V1Params
@@ -307,13 +308,15 @@ async def test_cross_incident_replay_and_default_proposal(env):
     assert b is not None and b.author == "llm"
     [prop] = [r for r in env.store.list("_default") if r.author == "llm"]
     assert prop.status == "candidate" and prop.notes == "proposed _default: passed a.org, b.org"
-    assert "default_proposed" in env.notifier.events()
-    # the same source is not proposed twice
+    assert prop.confirmations == 1
+    assert env.notifier.events() == ["healed", "healed"]
+    # the same source is not proposed twice: the pass counts for the pending candidate
     await env.fail("c.org")
     env.worker.solve_results = [ok("c.org")]
     rec = env.store.active("a.org")
     await healer._cross(rec, healer._config.get())
-    assert len([r for r in env.store.list("_default") if r.author == "llm"]) == 1
+    [prop] = [r for r in env.store.list("_default") if r.author == "llm"]
+    assert prop.confirmations == 2
     assert only_incident(env, "c.org")["state"] == "solved"
 
 
@@ -425,3 +428,179 @@ async def test_endpoint_gone_for_second_round_waits(env):
     inc = only_incident(env)
     assert len(env.store.attempts(inc["id"])) == 1
     assert inc["state"] == "open" and inc["next_attempt_at"] == env.clock.t + 60
+
+
+PENDING = GOOD.replace("fixed", "pending")
+
+
+async def two_site_heal(env, replays: list) -> Healer:
+    """A `_default` candidate is pending and an LLM fix heals a.org and b.org."""
+    healer = env.make()
+    env.store.submit("_default", PENDING, author="llm", confirmations=1)
+    await env.fail("a.org")
+    await env.fail("b.org")
+    env.llm.texts = [GOOD_REPLY]
+    # pending-first on a.org fails, the round and the cross pass, then the pending candidate replays both sites
+    env.worker.solve_results = [stuck("a.org"), ok("a.org"), ok("b.org"), *replays]
+    await healer.tick()
+    assert only_incident(env, "a.org")["state"] == "solved"
+    assert only_incident(env, "b.org")["state"] == "solved"
+    assert env.worker.solve_results == []
+    return healer
+
+
+def defaults(env, source: str) -> list:
+    return [r for r in env.store.list("_default") if r.source == source]
+
+
+async def test_pending_default_is_auto_promoted_by_new_heals(env):
+    await two_site_heal(env, [ok("a.org"), ok("b.org")])
+    [p] = defaults(env, PENDING)
+    assert p.status == "active" and p.confirmations == 3 and p.parent == 1
+    assert env.store.active("_default") == p
+    assert defaults(env, GOOD) == []
+    [notice] = [n for n, _ in env.notifier.sent if n.event == "auto_promoted"]
+    assert notice.ping is False and notice.plugin == p.ref
+
+
+async def test_pending_default_is_replaced_when_it_fails(env):
+    await two_site_heal(env, [ok("a.org"), stuck("b.org")])
+    [p] = defaults(env, PENDING)
+    assert p.status == "rejected" and "superseded by v" in p.notes and "failed on b.org" in p.notes
+    [new] = defaults(env, GOOD)
+    assert new.status == "candidate" and new.confirmations == 1
+    assert [r for r in env.store.list("_default") if r.status == "candidate"] == [new]
+    assert "auto_promoted" not in env.notifier.events()
+
+
+CONFIRM_STEP_S = 6 * 3600 + 1
+
+
+def closed_incident(env, domain: str) -> None:
+    env.store.note_failure(domain, kind="challenge_loop", url=url_of(domain), trace_id="", plugin="_default@v1")
+    env.store.resolve_domain(domain, "recovered")
+
+
+def site_candidate(env, domain: str = "x.org") -> tuple:
+    old = env.store.submit(domain, GOOD)
+    env.store.promote(domain, old.version)
+    closed_incident(env, domain)
+    return old, env.store.submit(domain, PENDING)
+
+
+async def test_confirmation_pass_promotes_a_site_candidate(env):
+    healer = env.make()
+    old, cand = site_candidate(env)
+    assert await healer.tick() is False  # a fresh candidate waits one interval
+    for n in (1, 2, 3):
+        env.clock.t += CONFIRM_STEP_S
+        env.worker.solve_results = [ok("x.org")]
+        assert await healer.tick() is True
+        assert env.store.get("x.org", cand.version).confirmations == n
+        assert await healer.tick() is False
+    active = env.store.active("x.org")
+    assert active.version == cand.version and active.parent == old.version
+    assert env.notifier.events() == ["auto_promoted"]
+
+
+async def test_confirmation_failure_rejects(env):
+    healer = env.make()
+    old, cand = site_candidate(env)
+    env.clock.t += CONFIRM_STEP_S
+    env.worker.solve_results = [stuck("x.org")]
+    assert await healer.tick() is True
+    rec = env.store.get("x.org", cand.version)
+    assert rec.status == "rejected" and "failed a confirmation replay on x.org" in rec.notes
+    assert env.store.active("x.org").version == old.version
+    assert env.traces.latest("x.org", "replay") is not None
+
+
+async def test_confirmation_network_failure_counts_nothing(env):
+    healer = env.make()
+    _, cand = site_candidate(env)
+    env.clock.t += CONFIRM_STEP_S
+    env.worker.raise_on_solve = WorkerUnavailable("down")
+    assert await healer.tick() is True
+    rec = env.store.get("x.org", cand.version)
+    assert rec.status == "candidate" and rec.confirmations == 0 and rec.checked_at == env.clock.t
+
+
+async def test_confirmation_off_without_auto_promote(env):
+    healer = env.make(base=BASE_YAML.replace("llm_wait_s: 60", "llm_wait_s: 60, auto_promote: false"))
+    _, cand = site_candidate(env)
+    env.clock.t += CONFIRM_STEP_S
+    assert await healer.tick() is False
+    assert env.worker.calls == []
+    assert env.store.get("x.org", cand.version).status == "candidate"
+
+
+async def test_one_confirmation_replay_per_gap(env):
+    healer = env.make()
+    _, x = site_candidate(env, "x.org")
+    _, y = site_candidate(env, "y.org")
+    env.clock.t += CONFIRM_STEP_S
+    env.worker.solve_results = [ok("x.org"), ok("y.org")]
+    assert await healer.tick() is True
+    assert await healer.tick() is False
+    assert len(env.worker.solve_results) == 1
+    env.clock.t += 301
+    assert await healer.tick() is True
+    assert [env.store.get(r.scope, r.version).confirmations for r in (x, y)] == [1, 1]
+
+
+async def test_confirmation_pass_promotes_default(env):
+    healer = env.make()
+    closed_incident(env, "y.org")
+    cand = env.store.submit("_default", PENDING, author="llm", confirmations=2)
+    env.clock.t += CONFIRM_STEP_S
+    env.worker.solve_results = [ok("y.org")]
+    assert await healer.tick() is True
+    active = env.store.active("_default")
+    assert active.version == cand.version and active.parent == 1
+
+
+async def test_lowered_threshold_promotes_without_a_replay(env):
+    healer = env.make()
+    cand = env.store.submit("_default", PENDING, author="llm", confirmations=3)
+    assert await healer.tick() is False
+    assert env.worker.calls == []
+    assert env.store.active("_default").version == cand.version
+
+
+async def test_pending_site_candidate_solves_the_incident_first(env):
+    healer = env.make()
+    cand = env.store.submit("example.com", PENDING, author="llm")
+    await env.fail()
+    env.worker.solve_results = [ok()]
+    await healer.tick()
+    assert only_incident(env)["state"] == "solved"
+    assert env.store.active("example.com").version == cand.version
+    assert env.llm.calls == 0
+    assert env.notifier.events() == ["auto_promoted"]
+
+
+async def test_failing_pending_candidate_is_rejected_then_the_llm_runs(env):
+    healer = env.make()
+    cand = env.store.submit("example.com", PENDING, author="llm")
+    await env.fail()
+    env.llm.texts = [GOOD_REPLY]
+    env.worker.solve_results = [stuck(), ok()]
+    await healer.tick()
+    assert env.store.get("example.com", cand.version).status == "rejected"
+    inc = only_incident(env)
+    assert inc["state"] == "solved" and env.llm.calls == 1
+    assert [a["result"] for a in env.store.attempts(inc["id"])] == ["replay_failed", "passed"]
+
+
+async def test_pending_default_heals_an_incident_as_a_site_copy(env):
+    healer = env.make()
+    cand = env.store.submit("_default", PENDING, author="llm", confirmations=1)
+    await env.fail()
+    env.worker.solve_results = [ok()]
+    await healer.tick()
+    assert only_incident(env)["state"] == "solved"
+    assert env.store.active("example.com").source == PENDING
+    rec = env.store.get("_default", cand.version)
+    assert rec.status == "candidate" and rec.confirmations == 2
+    assert env.llm.calls == 0
+    assert env.notifier.events() == ["healed"]

@@ -12,6 +12,9 @@ healer:
   give_up_after: 7d         # a manual incident is closed as gave_up after this
   cross_replay_max: 5       # other open incidents a new plugin is replayed on
   replay_timeout_s: 120     # budget of each healer/agent/plugin-test replay
+  auto_promote: true        # candidates promote themselves after enough passing replays
+  auto_promote_after: 3     # passing replays (confirmations) needed
+  confirm_interval_s: 6h    # each candidate is re-checked on a recent real URL at most this often
 
 escalation:
   auto_attempts: 2          # 1 = replay the active plugin, 2 = also with the other browser backend
@@ -49,6 +52,7 @@ llm:
   # default_backend: camoufox   # camoufox | patchright | obscura, for plugins without their own backend; overrides MENDARR_DEFAULT_BACKEND
   # backend_order: [camoufox, patchright, obscura]   # order the healer switches a failing plugin's backend in; leave one out to skip it; manual solve lists backends in this order
   # locale: en-US             # browser language for every backend; overrides MENDARR_LOCALE (unset = exit country's main language)
+  # webgl: false              # Camoucat WebGL; false (default) blocks it: Camoucat's WebGL is software (even with a GPU) and Cloudflare re-shows its challenge
 
 # cookies:                    # optional; unset = the environment value
   # refresh_interval: 0       # background cookie re-check, e.g. 6h; 0 = off; overrides MENDARR_COOKIE_REFRESH_INTERVAL
@@ -78,7 +82,7 @@ notify:
     healed: true
     manual: true
     rollback: true
-    default_proposed: true
+    auto_promoted: true
     gave_up: false
     agent_wanted: true      # escalated to agents (agent_tier on)
 
@@ -90,3 +94,5 @@ notify:
 #     llm_order: [desktop]
 #     daily_rounds: 4
 #     escalation: {heal_rounds: 2}
+#   needs-webgl.example:
+#     webgl: true           # this site gets its own Camoucat with WebGL on (overrides solver.webgl)

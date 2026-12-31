@@ -24,7 +24,7 @@ from mendarr.core.stats import DomainStats, StatsHooks
 from mendarr.core.traces import TraceStore
 from mendarr.core.tracker import SolveTracker
 from mendarr.core.updates import UpdateChecker
-from mendarr.healer.config import ConfigFile, config_path, configured_locale, default_backend
+from mendarr.healer.config import ConfigFile, config_path, configured_locale, default_backend, webgl_enabled
 from mendarr.healer.loop import Healer
 from mendarr.healer.notify import Notifier
 from mendarr.plugins.store import PluginStore, RollbackPolicy
@@ -58,6 +58,7 @@ def create_app(
         stats=stats,
         default_backend=lambda: default_backend(settings, config_file.get()),
         locale=lambda: configured_locale(config_file.get()),
+        webgl=lambda d: webgl_enabled(config_file.get(), d),
     )
     healer = Healer(
         settings, store, router, traces, config_file, notifier=Notifier(public_url=settings.public_url), tracker=tracker

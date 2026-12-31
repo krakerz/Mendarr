@@ -47,7 +47,13 @@ _INCIDENT_FIELDS = frozenset(
 )
 # attempt results: retry_passed retry_failed switch_passed switch_failed llm_error parse guard
 # replay_failed replay_error passed
-_COLS = "scope, version, source, sha256, parent, author, status, backend, notes, created, ok, fail"
+_INSERT_COLS = "scope, version, source, sha256, parent, author, status, backend, notes, created, ok, fail"
+_COLS = _INSERT_COLS + ", confirmations, checked_at"
+# auto-promotion columns, added in place to older databases
+_PLUGIN_EXTRA = (
+    ("confirmations", "INTEGER NOT NULL DEFAULT 0"),
+    ("checked_at", "REAL"),
+)
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS plugins (
   scope TEXT NOT NULL, version INTEGER NOT NULL, source TEXT NOT NULL, sha256 TEXT NOT NULL,
@@ -105,6 +111,8 @@ class PluginRecord:
     created: float
     ok: int
     fail: int
+    confirmations: int = 0
+    checked_at: float | None = None
 
     @property
     def ref(self) -> str:
@@ -139,10 +147,36 @@ def _sha(source: str) -> str:
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
-    have = {r[1] for r in conn.execute("PRAGMA table_info(incidents)")}
-    for name, decl in _INCIDENT_EXTRA:
-        if name not in have:
-            conn.execute(f"ALTER TABLE incidents ADD COLUMN {name} {decl}")
+    for table, extra in (("incidents", _INCIDENT_EXTRA), ("plugins", _PLUGIN_EXTRA)):
+        have = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+        for name, decl in extra:
+            if name not in have:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {decl}")
+    if conn.execute("PRAGMA user_version").fetchone()[0] < 1:
+        # 1.6.0: one pending candidate per scope; older piles (e.g. ~31 _default proposals) are superseded
+        piles = conn.execute(
+            "SELECT scope, MAX(version) FROM plugins WHERE status='candidate' GROUP BY scope HAVING COUNT(*) > 1"
+        ).fetchall()
+        for scope, newest in piles:
+            _supersede_sql(conn, scope, newest, f"superseded by v{newest}")
+        conn.execute("PRAGMA user_version = 1")
+
+
+def _supersede_sql(conn: sqlite3.Connection, scope: str, keep: int, why: str) -> list[int]:
+    """Reject the candidates of `scope` older than `keep`, appending `why` to their notes. No commit."""
+    old = [
+        r[0]
+        for r in conn.execute(
+            "SELECT version FROM plugins WHERE scope=? AND status='candidate' AND version<? ORDER BY version",
+            (scope, keep),
+        )
+    ]
+    conn.execute(
+        "UPDATE plugins SET status='rejected', notes = CASE WHEN notes = '' THEN ? ELSE notes || '; ' || ? END "
+        "WHERE scope=? AND status='candidate' AND version<?",
+        (why, why, scope, keep),
+    )
+    return old
 
 
 def _dicts(cur: sqlite3.Cursor) -> list[dict]:
@@ -204,7 +238,7 @@ class PluginStore:
             if row is None:
                 status = "retired" if self._active(DEFAULT_SCOPE) else "active"
                 self._conn.execute(
-                    f"INSERT OR IGNORE INTO plugins ({_COLS}) VALUES (?,?,?,?,NULL,'builtin',?,?,?,?,0,0)",
+                    f"INSERT OR IGNORE INTO plugins ({_INSERT_COLS}) VALUES (?,?,?,?,NULL,'builtin',?,?,?,?,0,0)",
                     (DEFAULT_SCOPE, 1, source, sha, status, backend, notes, self._clock()),
                 )
             elif row.sha256 != sha:
@@ -245,6 +279,8 @@ class PluginStore:
         author: Author = "human",
         parent: int | Literal["active"] | None = "active",
         notes: str | None = None,
+        confirmations: int = 0,
+        status: Literal["candidate", "retired"] = "candidate",
     ) -> PluginRecord:
         scope = normalize_scope(scope)
         if author == "builtin":
@@ -263,8 +299,9 @@ class PluginStore:
             version = self._conn.execute(
                 "SELECT COALESCE(MAX(version), 0) + 1 FROM plugins WHERE scope=?", (scope,)
             ).fetchone()[0]
+            now = self._clock()
             self._conn.execute(
-                f"INSERT INTO plugins ({_COLS}) VALUES (?,?,?,?,?,?,'candidate',?,?,?,0,0)",
+                f"INSERT INTO plugins ({_INSERT_COLS}, confirmations, checked_at) VALUES (?,?,?,?,?,?,?,?,?,?,0,0,?,?)",
                 (
                     scope,
                     version,
@@ -272,9 +309,12 @@ class PluginStore:
                     _sha(source),
                     parent_v,
                     author,
+                    status,
                     str(report.meta.get("backend", BACKEND_FOLLOWS_DEFAULT)),
                     notes if notes is not None else str(report.meta.get("notes", "")),
-                    self._clock(),
+                    now,
+                    confirmations,
+                    now,
                 ),
             )
             self._conn.commit()
@@ -284,18 +324,23 @@ class PluginStore:
     def promote(self, scope: str, version: int) -> PluginRecord:
         scope = normalize_scope(scope)
         with self._lock:
-            rec = self._need(scope, version)
-            if rec.status == "rejected":
-                raise StoreError(f"{rec.ref} was rejected")
-            if rec.status == "active":
-                return rec
-            cur = self._active(scope)
-            if cur:
-                self._set_status(scope, cur.version, "retired")
-            self._set_status(scope, version, "active")
-            self._clear_runs(scope, version)
+            rec = self._promote(scope, version)
             self._conn.commit()
-            return self._need(scope, version)
+            return rec
+
+    def _promote(self, scope: str, version: int) -> PluginRecord:
+        rec = self._need(scope, version)
+        if rec.status == "rejected":
+            raise StoreError(f"{rec.ref} was rejected")
+        if rec.status == "active":
+            return rec
+        cur = self._active(scope)
+        if cur:
+            self._set_status(scope, cur.version, "retired")
+        self._set_status(scope, version, "active")
+        self._clear_runs(scope, version)
+        self._supersede(scope, version, f"superseded by v{version} (promoted)")
+        return self._need(scope, version)
 
     def rollback(self, scope: str) -> PluginRecord | None:
         scope = normalize_scope(scope)
@@ -337,7 +382,7 @@ class PluginStore:
             self._conn.commit()
             return self._need(scope, cur.version)
 
-    def reject(self, scope: str, version: int) -> PluginRecord:
+    def reject(self, scope: str, version: int, note: str | None = None) -> PluginRecord:
         scope = normalize_scope(scope)
         with self._lock:
             rec = self._need(scope, version)
@@ -346,6 +391,12 @@ class PluginStore:
             if rec.status == "active":
                 raise StoreError("roll back or retire it first")
             self._set_status(scope, version, "rejected")
+            if note:
+                self._conn.execute(
+                    "UPDATE plugins SET notes = CASE WHEN notes = '' THEN ? ELSE notes || '; ' || ? END "
+                    "WHERE scope=? AND version=?",
+                    (note, note, scope, version),
+                )
             self._conn.commit()
             return self._need(scope, version)
 
@@ -356,6 +407,90 @@ class PluginStore:
     def active(self, scope: str) -> PluginRecord | None:
         with self._lock:
             return self._active(normalize_scope(scope))
+
+    def supersede(self, scope: str, keep: int, why: str | None = None) -> list[int]:
+        """Reject the candidates older than `keep`; returns their versions."""
+        scope = normalize_scope(scope)
+        with self._lock:
+            old = self._supersede(scope, keep, why or f"superseded by v{keep}")
+            self._conn.commit()
+            return old
+
+    def _supersede(self, scope: str, keep: int, why: str) -> list[int]:
+        return _supersede_sql(self._conn, scope, keep, why)
+
+    def pending(self, scope: str) -> PluginRecord | None:
+        """The newest candidate of the scope."""
+        with self._lock:
+            r = self._conn.execute(
+                f"SELECT {_COLS} FROM plugins WHERE scope=? AND status='candidate' ORDER BY version DESC LIMIT 1",
+                (normalize_scope(scope),),
+            ).fetchone()
+            return PluginRecord(*r) if r else None
+
+    def candidates(self) -> list[PluginRecord]:
+        """All candidates, the one checked longest ago first."""
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT {_COLS} FROM plugins WHERE status='candidate' "
+                "ORDER BY COALESCE(checked_at, created), scope, version"
+            ).fetchall()
+            return [PluginRecord(*r) for r in rows]
+
+    def confirm(self, scope: str, version: int, n: int = 1) -> PluginRecord:
+        """Count `n` passing replays of a candidate; other statuses are returned unchanged."""
+        scope = normalize_scope(scope)
+        with self._lock:
+            if self._need(scope, version).status == "candidate":
+                self._conn.execute(
+                    "UPDATE plugins SET confirmations = confirmations + ?, checked_at=? WHERE scope=? AND version=?",
+                    (n, self._clock(), scope, version),
+                )
+                self._conn.commit()
+            return self._need(scope, version)
+
+    def mark_checked(self, scope: str, version: int) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE plugins SET checked_at=? WHERE scope=? AND version=?",
+                (self._clock(), normalize_scope(scope), version),
+            )
+            self._conn.commit()
+
+    def auto_promote(self, scope: str, version: int) -> tuple[PluginRecord, int | None] | None:
+        """Promote a version that is still a candidate; returns it and the version that was active before.
+
+        `parent` is rewritten to that version, so a rollback returns to what ran until now.
+        """
+        scope = normalize_scope(scope)
+        with self._lock:
+            rec = self._row(scope, version)
+            if rec is None or rec.status != "candidate":
+                return None
+            cur = self._active(scope)
+            prev = cur.version if cur else None
+            self._conn.execute("UPDATE plugins SET parent=? WHERE scope=? AND version=?", (prev, scope, version))
+            rec = self._promote(scope, version)
+            self._conn.commit()
+            return rec, prev
+
+    def recent_urls(self, domain: str | None = None, limit: int = 50) -> list[tuple[str, str]]:
+        """(domain, url) of the newest incident with a URL, one per domain, newest first.
+
+        A domain whose newest incident is not solved (open, or gave_up: nothing works there) is left out,
+        so a confirmation replay never judges a candidate on a site that is broken for every plugin.
+        """
+        sql = "SELECT domain, url, state FROM incidents WHERE url != ''"
+        args: tuple[str, ...] = ()
+        if domain is not None:
+            sql += " AND domain=?"
+            args = (domain,)
+        with self._lock:
+            rows = self._conn.execute(sql + " ORDER BY id DESC", args).fetchall()
+        newest: dict[str, tuple[str, str]] = {}
+        for d, url, state in rows:
+            newest.setdefault(d, (url, state))
+        return [(d, url) for d, (url, state) in newest.items() if state == "solved"][:limit]
 
     def list(self, scope: str | None = None) -> list[PluginRecord]:
         with self._lock:

@@ -454,3 +454,42 @@ dl.kv dt:last-of-type, dl.kv dd:last-of-type { border-bottom: 0; }
 .live-dot { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; background: var(--blue); animation: live-pulse 1.4s ease-in-out infinite; vertical-align: middle; }
 @keyframes live-pulse { 50% { opacity: 0.3; } }
 @media (prefers-reduced-motion: reduce) { .live-dot { animation: none; } }
+
+/* browser backends: live progress + auto refresh */
+#backends { scroll-margin-top: 72px; }
+#backends .card-head { flex-wrap: wrap; }
+.backends-worker-notice[hidden] { display: none; }
+.backends-table .backend-state-cell { min-width: 220px; }
+.backend-progress { display: flex; flex-direction: column; gap: 5px; min-width: 190px; }
+.backend-progress-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; font-size: 0.78rem; line-height: 1.25; }
+.backend-phase { color: var(--fg); font-weight: 500; white-space: nowrap; }
+.backend-bytes { color: var(--muted); font-size: 0.75rem; white-space: nowrap; }
+.progress-track { position: relative; height: 5px; border-radius: 999px; background: var(--surface-3); overflow: hidden; }
+.progress-fill { height: 100%; border-radius: 999px; background: var(--accent); transition: width 250ms ease; }
+.progress-indeterminate .progress-fill {
+  position: absolute; top: 0; bottom: 0; width: 38%;
+  animation: progress-slide 1.25s ease-in-out infinite;
+}
+@keyframes progress-slide {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(300%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .progress-fill { transition: none; }
+  .progress-indeterminate .progress-fill { animation: none; width: 100%; opacity: 0.45; }
+}
+.backend-failed { color: var(--red); font-size: 0.8125rem; overflow-wrap: anywhere; }
+
+/* plugin scope browser card & plugins list badge */
+.scope-cell { display: inline-flex; align-items: center; gap: 8px; }
+.webgl-status { margin: 0 0 12px; font-size: 0.875rem; }
+.webgl-form select { max-width: 100%; min-width: 0; }
+
+/* solver card: read-only GPU status */
+.gpu-status { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-height: var(--h); font-size: 0.875rem; }
+.gpu-status code { min-width: 0; max-width: 100%; }
+.gpu-renderer { margin-top: 4px; max-width: var(--field-max); font-size: 0.8125rem; line-height: 1.45; }
+.gpu-renderer code { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
+@media (max-width: 700px) {
+  .gpu-status { min-height: 0; }
+}

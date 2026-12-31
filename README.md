@@ -56,15 +56,16 @@ Mendarr is a drop-in replacement for FlareSolverr designed to reliably bypass Cl
   - **API Python packages** (`pyproject.toml`): `fastapi`, `uvicorn[standard]`, `pydantic-settings`, `httpx`, `tldextract`, `pyyaml`, `jinja2`, `python-multipart`, `websockets>=13`, `mcp>=1.30,<2`
   - **Browser worker Python packages** (`[project.optional-dependencies].browser`): `camoucat[geoip]`, `curl_cffi`, `httpx[socks]>=0.28.1`, `patchright`
   - **Browser runtimes**: Modular binaries downloaded into `/data/backends` (or supplied via `/data/backends/<name>/custom/`): Chromium (Chrome for Testing, with `patchright install chromium` fallback), Camoucat (`daijro/camoucat` releases, with `jo-inc/camofox-browser` mirror fallback), and `obscura` (`obscura-x86_64-linux.tar.gz` from [obscura releases](https://github.com/h4ckf0r0day/obscura/releases))
-  - **Browser worker system packages (Debian Bookworm)** from `docker/Dockerfile.browser`:
+  - **Browser worker system packages (Debian Trixie)** from `docker/Dockerfile.browser`:
     ```sh
     sudo apt-get install -y --no-install-recommends \
       xvfb x11vnc xdotool curl ca-certificates \
+      libgl1-mesa-dri libegl1 libegl-mesa0 libgles2 libglx-mesa0 mesa-vulkan-drivers \
       libgtk-3-0 libdbus-glib-1-2 libxt6 libasound2 libx11-xcb1 libxcomposite1 \
       libxcursor1 libxdamage1 libxi6 libxrandr2 libxtst6 libpci3 libnss3 \
       libnspr4 libatk1.0-0 libatk-bridge2.0-0 libatspi2.0-0 libcups2 libdrm2 libgbm1 \
       libxkbcommon0 libxfixes3 libxshmfence1 libpango-1.0-0 libcairo2 \
-      fonts-liberation
+      libatomic1 fonts-liberation
     ```
   - **Optional**: An OpenAI-compatible LLM endpoint (LM Studio, vLLM, Ollama, etc.) for automated solver healing.
 
@@ -144,6 +145,51 @@ docker compose up -d
 
 > [!NOTE]
 > When serving Mendarr behind Nginx, Caddy, Traefik, or Nginx Proxy Manager, enable WebSocket upgrades (`Upgrade` and `Connection` headers) on `/ui/vnc/` for the Manual Solve live view.
+
+### GPU for WebGL (optional)
+
+Without a GPU, WebGL in the worker runs in software, and Cloudflare keeps re-showing its challenge to a software renderer. Mendarr blocks Camoucat's WebGL to avoid that, so you only need a GPU for sites that still keep re-showing the challenge, or that need WebGL to work.
+
+Only `patchright` Chromium uses the GPU (ANGLE over Vulkan, with the Mesa drivers in the image). Camoucat and `obscura` do not.
+
+**Intel / AMD**: add to `mendarr-browser` in your compose file:
+
+```yaml
+    devices:
+      - /dev/dri:/dev/dri
+    group_add:
+      - "989"   # your host's value: stat -c %g /dev/dri/renderD128
+```
+
+The group must be the numeric ID, because the container has no `render` group matching the host's. This works with `cap_drop: [ALL]`.
+
+**NVIDIA** (not tested by the Mendarr authors): install the NVIDIA Container Toolkit, then add to `mendarr-browser` (keep your existing `environment` entries):
+
+```yaml
+    environment:
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility,graphics   # graphics: OpenGL, EGL and Vulkan libraries
+      - MENDARR_GPU=on
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+```
+
+See Docker's [GPU support in Compose](https://docs.docker.com/compose/how-tos/gpu-support/) and NVIDIA's [driver capabilities](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/docker-specialized.html).
+
+**Check that it works:**
+
+- The worker log shows `GPU: /dev/dri/renderD128: patchright uses ANGLE/Vulkan` (or a warning naming the `group_add` value you are missing).
+- **Settings → Solver** has a **GPU** row; the renderer appears there after `patchright`'s first launch.
+- Open https://webglreport.com/ in Manual Solve with `patchright`.
+
+To use it for one site, set `"backend": "patchright"` in that plugin's `META` (**Edit** on the plugin page, then promote the new version). To use it for every plugin without its own backend, set **Default backend** on the Settings page.
+
+> [!IMPORTANT]
+> Plugin code runs in the worker, so it can reach the render node too. Pass a GPU only if you need it.
 
 ## Building from source
 
@@ -225,7 +271,7 @@ mendarr incidents show ID
 mendarr incidents retry ID
 mendarr incidents close ID [--gave-up]
 mendarr healer check
-mendarr notify test [--event healed|manual|rollback|default_proposed|gave_up|agent_wanted]
+mendarr notify test [--event healed|manual|rollback|auto_promoted|gave_up|agent_wanted]
 
 # Browser worker
 mendarr-worker serve
@@ -264,6 +310,7 @@ Settings can be passed as environment variables or managed in `<data_dir>/mendar
 | `MENDARR_EGRESS_COUNTRY_URL` | `https://api.country.is/{ip}` | Country lookup URL for exit IP (`{ip}` is substituted); empty disables lookup |
 | `MENDARR_GEOIP` | `true` | Match Camoufox timezone and locale to egress IP |
 | `MENDARR_LOCALE` | empty | Browser language for every backend (e.g. `en-US`); empty uses the exit country's main language when `MENDARR_GEOIP` is on |
+| `MENDARR_GPU` | `auto` | Worker: GPU for `patchright` WebGL (`auto` uses `/dev/dri/renderD*` when readable, `on` always passes the GPU flags, e.g. for NVIDIA, `off` never) |
 
 <details>
 <summary>Advanced &amp; Integrations Environment Variables</summary>
@@ -309,6 +356,9 @@ llm:
 
 healer:
   replay_timeout_s: 120s   # budget of each healer/agent/plugin-test replay (tier 0, 1 and 2; default 120s); also on the Settings page
+  auto_promote: true       # candidates promote themselves after enough passing replays; also on the Settings page
+  auto_promote_after: 3    # passing replays (confirmations) needed
+  confirm_interval_s: 6h   # each candidate is re-checked on a recent real URL at most this often
 
 cookies:
   refresh_interval: 6h     # 0 = off; overrides MENDARR_COOKIE_REFRESH_INTERVAL
@@ -319,6 +369,7 @@ solver:
   default_backend: patchright   # camoufox | patchright | obscura; for plugins without their own backend; overrides MENDARR_DEFAULT_BACKEND
   backend_order: [camoufox, patchright, obscura]   # order the healer switches a failing plugin's backend in (subset allowed); manual solve lists backends in this order
   locale: en-US                 # browser language for every backend; overrides MENDARR_LOCALE (empty = MENDARR_LOCALE / exit country's main language)
+  webgl: false                  # Camoucat WebGL; false (default) blocks it; per site: domains.<domain>.webgl
 
 updates:
   check: true              # overrides MENDARR_UPDATE_CHECK
@@ -332,7 +383,7 @@ notify:
     healed: true
     manual: true
     rollback: true
-    default_proposed: true
+    auto_promoted: true
     agent_wanted: true
 ```
 
@@ -366,6 +417,9 @@ No. `obscura` is headless-only, so interactive Manual Solve sessions run with `c
 
 **What happens if my upstream proxy goes offline?**
 All worker traffic (browser launches, cookie pre-checks, and egress lookups) goes through the configured upstream proxy with strict kill-switch behavior; requests fail rather than falling back to a direct connection.
+
+**Why is WebGL blocked, and do I need a GPU for the browser container?**
+Most sites need no GPU. With software WebGL, Cloudflare accepts the checkbox click and then shows the challenge again, so Mendarr starts Camoucat with WebGL blocked, which passes. A GPU helps only `patchright`: Camoucat draws on a virtual X display (Xvfb), whose OpenGL is software even with `/dev/dri` passed in. If a site needs real WebGL, [pass a GPU](#gpu-for-webgl-optional) and use `patchright` for that site. If it only needs WebGL to be present (no challenge), turn Camoucat's WebGL on in the **Browser** card of the site's plugin page (or set `domains.<domain>.webgl: true` in `mendarr.yml`). To check the renderer, open https://webglreport.com/ in Manual Solve and read *Unmasked Renderer*: `ANGLE (…, Vulkan …)` is the GPU, `SwiftShader` or `llvmpipe` is software.
 
 **Can I store updated browser builds on an external drive?**
 Yes. Bind-mount a host directory to `/data/backends` on a Linux filesystem (`ext4`, `btrfs`, or `xfs`—not FAT32/exFAT/NTFS, as symlinks and executable permissions are required), owned by UID/GID `1000:1000` (`sudo chown 1000:1000 /path/to/mendarr-backends`), and ensure it is mounted without `noexec` before Docker starts.

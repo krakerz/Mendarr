@@ -104,6 +104,7 @@ class Router:
         stats: DomainStats | None = None,
         default_backend: Callable[[], str] | None = None,
         locale: Callable[[], str | None] | None = None,
+        webgl: Callable[[str], bool] | None = None,
     ) -> None:
         self._settings = settings
         self._worker = worker
@@ -116,6 +117,7 @@ class Router:
         self._stats = stats
         self._default_backend = default_backend
         self._locale = locale
+        self._webgl = webgl  # registrable domain -> Camoucat WebGL on
 
     async def request(self, p: V1Params) -> Outcome:
         t0 = self._clock()
@@ -217,6 +219,7 @@ class Router:
                     proxy=p.proxy,
                     timeout_s=timeout_s,
                     locale=self._locale() if self._locale else None,
+                    webgl=self._webgl(entry.domain) if self._webgl else None,
                     background=background,
                 )
             )
@@ -277,6 +280,7 @@ class Router:
                         plugin=spec,
                         locale=self._locale() if self._locale else None,
                         default_backend=self._default_backend() if self._default_backend else None,
+                        webgl=self._webgl(domain) if self._webgl else None,
                         trace=True,
                         background=background,
                     )

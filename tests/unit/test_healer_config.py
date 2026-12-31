@@ -13,6 +13,7 @@ from mendarr.healer.config import (
     backend_order,
     default_backend,
     refresh_policy,
+    webgl_enabled,
 )
 
 
@@ -120,6 +121,17 @@ def test_solver_locale():
     for bad in ("e", "en_US", "english-US", "en-", "en US"):
         with pytest.raises(ValueError):
             parse(f"solver: {{locale: {bad}}}")
+
+
+def test_webgl_enabled():
+    assert webgl_enabled(HealerConfig(), "a.org") is False
+    assert webgl_enabled(parse("solver: {webgl: true}"), "a.org") is True
+    on = parse("domains: {a.org: {webgl: true}}")
+    assert webgl_enabled(on, "a.org") is True
+    assert webgl_enabled(on, "b.org") is False
+    off = parse("solver: {webgl: true}\ndomains: {a.org: {webgl: false}}")
+    assert webgl_enabled(off, "a.org") is False
+    assert webgl_enabled(off, "b.org") is True
 
 
 def test_backend_order():

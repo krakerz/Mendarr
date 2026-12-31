@@ -14,12 +14,12 @@ from mendarr.healer.config import NotifyConfig
 
 log = logging.getLogger(__name__)
 
-Event = Literal["healed", "manual", "rollback", "default_proposed", "gave_up", "agent_wanted", "update_available"]
+Event = Literal["healed", "manual", "rollback", "auto_promoted", "gave_up", "agent_wanted", "update_available"]
 TITLES = {
     "healed": "Healed",
     "manual": "Needs a manual solve",
     "rollback": "Plugin rolled back",
-    "default_proposed": "New _default proposed",
+    "auto_promoted": "Plugin auto-promoted",
     "gave_up": "Gave up",
     "agent_wanted": "Waiting for an agent",
     "update_available": "Update available",
@@ -28,7 +28,7 @@ COLORS = {
     "healed": 0x2E7D32,
     "manual": 0xC62828,
     "rollback": 0xEF6C00,
-    "default_proposed": 0x1565C0,
+    "auto_promoted": 0x1565C0,
     "gave_up": 0x616161,
     "agent_wanted": 0x6A1B9A,
     "update_available": 0x00897B,
@@ -45,6 +45,7 @@ class Notice:
     plugin: str = ""
     screenshot: bytes | None = None
     url: str = ""  # overrides the dashboard link
+    ping: bool = True  # False: no discord_ping mention for this notice
 
 
 class Notifier:
@@ -80,7 +81,7 @@ class Notifier:
 
     async def _discord(self, cfg: NotifyConfig, n: Notice) -> httpx.Response:
         payload: dict = {"username": "Mendarr", "embeds": [self._embed(n)]}
-        if cfg.discord_ping.strip():
+        if n.ping and cfg.discord_ping.strip():
             payload["content"] = cfg.discord_ping.strip()
         if n.screenshot:
             return await self._http.post(

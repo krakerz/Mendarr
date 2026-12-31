@@ -7,6 +7,7 @@ import os
 from collections.abc import Awaitable, Callable
 
 from mendarr.config import Settings
+from mendarr.worker import gpu
 from mendarr.worker.backends import BackendUnavailable
 from mendarr.worker.backends.camoufox import LaunchedBrowser
 from mendarr.worker.locale import resolve_locale
@@ -51,7 +52,13 @@ async def launch(
     locale = await resolve_locale(settings, exit_ip, locale)
     if locale:
         args.extend(locale_args(locale))
-    log.info("patchright on display :%s: locale %s", display, locale or "default")
+    state = gpu.detect(settings.gpu)
+    if state.active:
+        args.extend(gpu.CHROMIUM_GPU_ARGS)  # hardware WebGL; software WebGL makes Cloudflare re-show Turnstile
+    log.info(
+        "patchright on display :%s: locale %s, GPU %s",
+        display, locale or "default", (state.device or "forced on") if state.active else "none",
+    )
 
     async with _launch_lock:
         pw = await async_playwright().start()
@@ -65,6 +72,8 @@ async def launch(
             page = await browser.new_page()
             try:
                 ua = await page.evaluate("navigator.userAgent")
+                with contextlib.suppress(Exception):  # status only: never fail a launch over it
+                    gpu.note_renderer(str(await page.evaluate(gpu.RENDERER_JS) or ""))
             finally:
                 await page.close()
         except BaseException:

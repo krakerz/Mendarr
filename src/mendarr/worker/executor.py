@@ -94,14 +94,15 @@ class Executor:
                 session = None
                 if req.session:
                     session = await self.sessions.get_or_create(
-                        req.session, req.session_ttl_minutes, req.proxy
+                        req.session, req.session_ttl_minutes, req.proxy, webgl=bool(req.webgl)
                     )
+                webgl = session.webgl if session else bool(req.webgl)  # a session's context lives in one variant
                 async with self.pool.acquire(slot=session.slot if session else None) as slot:
                     slot_held = True
-                    res = await self._run(req, slot, session, deadline, egress, plugin, backend)
+                    res = await self._run(req, slot, session, deadline, egress, plugin, backend, webgl)
                     res.plugin = plugin.ref
                     res.backend = backend
-                    res.user_agent = self.pool.user_agent(slot, backend, req.proxy)
+                    res.user_agent = self.pool.user_agent(slot, backend, req.proxy, webgl)
                     return res
         except backends.BackendUnavailable as e:
             return SolveResult(
@@ -150,12 +151,12 @@ class Executor:
             error = WorkerError(type="plugin", detail=f"{type(e).__name__}: {e}")
         return plugin.ref, ctx.clicks, error
 
-    async def _run(self, req, slot, session, deadline, egress, plugin, backend) -> SolveResult:
+    async def _run(self, req, slot, session, deadline, egress, plugin, backend, webgl=False) -> SolveResult:
         PlaywrightError, PlaywrightTimeout = backends.error_types(backend)
 
-        browser = await self.pool.browser(slot, backend, req.locale, req.proxy)
+        browser = await self.pool.browser(slot, backend, req.locale, req.proxy, webgl)
         context = session.context if session else await browser.new_context(
-            proxy=pw_proxy(req.proxy), **self.pool.context_options(slot, backend, req.locale, req.proxy)
+            proxy=pw_proxy(req.proxy), **self.pool.context_options(slot, backend, req.locale, req.proxy, webgl)
         )
         page = None
         tracker = None
@@ -237,7 +238,7 @@ class Executor:
                 challenge_seen=challenge_seen,
                 clicks=ctx.clicks,
                 plugin=plugin.ref,
-                user_agent=self.pool.user_agent(slot, backend, req.proxy),
+                user_agent=self.pool.user_agent(slot, backend, req.proxy, webgl),
                 egress=egress,
                 snapshot=snap,
                 screenshot_b64=shot,
@@ -259,7 +260,7 @@ class Executor:
             return await fail("internal", f"{type(e).__name__}: {e}")
         finally:
             if session is not None:
-                self.sessions.touch(session.id)
+                self.sessions.release(session)
             target = context if session is None else page
             if target is not None:
                 with contextlib.suppress(Exception, TimeoutError):
