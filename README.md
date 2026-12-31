@@ -42,7 +42,7 @@ Mendarr is a drop-in replacement for FlareSolverr designed to reliably bypass Cl
 
 ### Operations & Security
 
-- **In-Place Browser Backend Updates**: Update `obscura` and `camoufox` builds from **Settings → Browser backends** (or automatically on a schedule) with SHA-256 manifest verification, automatic fallback to the image's built-in build, and one-click revert.
+- **In-Place Browser Backend Updates**: Download, install, and update `obscura`, `camoufox`, and `patchright` builds from **Settings → Browser backends** (or automatically on a schedule) with SHA-256 manifest verification, per-backend pre-release toggles, optional BYOB custom mounts, and one-click revert.
 - **Strict Upstream Proxy Support**: Routes all worker browser, cookie pre-check, and egress lookup traffic through an HTTP, HTTPS, or SOCKS5 proxy with no direct leak fallback.
 - **Notifications & Update Checker**: Sends Discord alerts (`@here`, `@everyone`, or role mentions) and generic JSON webhooks, and optionally checks GitHub for newer published Mendarr releases (`MENDARR_UPDATE_CHECK=false` disables it).
 
@@ -55,7 +55,7 @@ Mendarr is a drop-in replacement for FlareSolverr designed to reliably bypass Cl
   - **Python**: `>=3.12,<3.13`
   - **API Python packages** (`pyproject.toml`): `fastapi`, `uvicorn[standard]`, `pydantic-settings`, `httpx`, `tldextract`, `pyyaml`, `jinja2`, `python-multipart`, `websockets>=13`, `mcp>=1.30,<2`
   - **Browser worker Python packages** (`[project.optional-dependencies].browser`): `camoufox[geoip]`, `curl_cffi`, `httpx[socks]>=0.28.1`, `patchright`
-  - **Browser runtimes**: Chromium (`patchright install chromium`), Camoufox (`camoufox fetch` or mirror fallback), and `obscura` (`obscura-x86_64-linux.tar.gz` from [obscura releases](https://github.com/h4ckf0r0day/obscura/releases))
+  - **Browser runtimes**: Modular binaries downloaded into `/data/backends` (or supplied via `/data/backends/<name>/custom/`): Chromium (`patchright install chromium`), Camoufox (`camoufox fetch` or mirror fallback), and `obscura` (`obscura-x86_64-linux.tar.gz` from [obscura releases](https://github.com/h4ckf0r0day/obscura/releases))
   - **Browser worker system packages (Debian Bookworm)** from `docker/Dockerfile.browser`:
     ```sh
     sudo apt-get install -y --no-install-recommends \
@@ -83,7 +83,7 @@ Mendarr publishes container images to GitHub Container Registry:
 | Service | Image | Purpose |
 |---|---|---|
 | API Server | `ghcr.io/krakerz/mendarr:latest` | `/v1` API, cookie cache, `/ui` dashboard, healer |
-| Browser Worker | `ghcr.io/krakerz/mendarr-browser:latest` | Xvfb/noVNC slots, `camoufox`, `patchright`, `obscura` |
+| Browser Worker | `ghcr.io/krakerz/mendarr-browser:latest` | Xvfb/noVNC slots; ships without bundled browsers and downloads your default backend on first boot into `/data/backends` |
 
 Create a `docker-compose.yml` (adapted from `docker/compose.example.yml`):
 
@@ -108,7 +108,7 @@ services:
       - net.ipv6.conf.default.disable_ipv6=1
       - net.ipv6.conf.lo.disable_ipv6=1
     volumes:
-      # Stores updated obscura / Camoufox builds from Settings -> Browser backends
+      # Stores modular browser backends (obscura / camoufox / patchright) and optional <name>/custom/ mounts
       - mendarr-backends:/data/backends
     restart: unless-stopped
 
@@ -278,8 +278,9 @@ Settings can be passed as environment variables or managed in `<data_dir>/mendar
 | `MENDARR_COOKIE_CHECK` | `curl` | Clearance pre-check method (`curl` impersonate or `browser`) |
 | `MENDARR_UI_SECRET` | auto | Session cookie signing secret (persisted in `<data_dir>/ui_secret` if empty) |
 | `MENDARR_UI_SESSION_HOURS` | `168.0` | Dashboard session lifetime in hours (7 days) |
-| `MENDARR_BACKEND_AUTO_UPDATE` | `false` | Worker: automatically install new `obscura` and `camoufox` builds |
+| `MENDARR_BACKEND_AUTO_UPDATE` | `false` | Worker: automatically install new `obscura`, `camoufox`, and `patchright` builds |
 | `MENDARR_BACKEND_UPDATE_INTERVAL` | `24h` | Worker: auto-update check interval (minimum `1h`) |
+| `MENDARR_BACKEND_PRERELEASES` | `false` | Worker: default pre-release opt-in for background backend update checks (overridden per backend by `backends.prereleases` in `mendarr.yml`) |
 | `MENDARR_CAMOUFOX_MIRROR_URL` | `https://api.github.com/repos/jo-inc/camofox-browser/releases` | Worker: fallback Camoufox releases API URL when official releases fail; empty disables fallback |
 | `MENDARR_BACKENDS_DIR` | `/data/backends` | Worker: directory holding updated browser builds; empty uses image builds only |
 | `MENDARR_BROWSER_MAX_USES` | `100` | Worker: recycle an idle browser after this many solves (`0` = unlimited) |
@@ -335,12 +336,17 @@ notify:
 
 ### Browser Backend Updates
 
-From **Settings → Browser backends**, you can update browser builds stored in `/data/backends` (`mendarr-backends` volume) without rebuilding the worker image:
+The browser worker image ships without bundled browsers. On first boot, it downloads only your configured default backend (`MENDARR_DEFAULT_BACKEND`, default `camoufox`) into `/data/backends` (`mendarr-backends` volume) in the background; other backends stay `not installed` until you install them from **Settings → Browser backends**.
 
-- **obscura**: Downloads the latest release binary from GitHub, verifies its SHA-256 digest when published, runs a startup smoke check, and switches idle slots on next use.
+- **obscura**: Downloads the latest release binary from GitHub (or the latest pre-release when toggled on), verifies its SHA-256 digest when published, runs a startup smoke check, and switches idle slots on next use.
 - **Camoufox**: Downloads the newest build matching the installed `camoufox` package (trying official releases first, then `MENDARR_CAMOUFOX_MIRROR_URL`, showing `via mirror` when used), smoke-tests it, and restarts the worker once idle (or immediately via **Restart now**).
-- **patchright**: Chromium is pinned to the `patchright` Python package and updates only with a new worker image.
-- **Revert & Integrity**: Every updated build stores a hash manifest; any modified build on disk is ignored with a warning and falls back to the image's build. **Revert** switches back to the previous or image build.
+- **patchright**: Downloads and verifies Chromium via `patchright install chromium` into `/data/backends/patchright/versions/` and switches idle slots on next use.
+- **Pre-release toggles**: In **Settings → Browser backends**, toggle **Pre-releases** per backend (`obscura`, `camoufox`, `patchright`) to opt into pre-release checks and installs (saved under `backends.prereleases` in `mendarr.yml`).
+- **Bring Your Own Browser (BYOB)**: Mount your own build into `/data/backends/<backend>/custom/` to take precedence over managed downloads (no manifest check, shown as `custom mount`):
+  - `/data/backends/obscura/custom/obscura` (executable binary)
+  - `/data/backends/camoufox/custom/` (`camoufox/config.json` and `camoufox/browsers/`)
+  - `/data/backends/patchright/custom/` (`chrome` executable or Playwright `chromium-*/chrome-linux*/chrome` layout)
+- **Revert & Integrity**: Every managed build stores a hash manifest; any modified build on disk is ignored with a warning and falls back to the built-in build (if present). **Revert** switches back to the previous version or built-in build.
 
 ## FAQ
 

@@ -62,8 +62,14 @@ llm:
   # check: true               # look for a new Mendarr release; overrides MENDARR_UPDATE_CHECK
   # interval: 24h             # minimum 1h
 
-# Browser backend updates (obscura / Camoufox builds) are set on the worker, not here: MENDARR_BACKEND_AUTO_UPDATE,
+# Browser backend updates (obscura / Camoufox / patchright builds) are set on the worker: MENDARR_BACKEND_AUTO_UPDATE,
 # MENDARR_BACKEND_UPDATE_INTERVAL, and the /data/backends volume (see docker/compose.example.yml).
+# Optional per-backend pre-release toggles (also on the Settings page, Browser backends card):
+# backends:
+#   prereleases:
+#     obscura: false
+#     camoufox: false
+#     patchright: false
 
 notify:
   discord_webhook: "${MENDARR_DISCORD_WEBHOOK}"

@@ -41,6 +41,7 @@ class Settings(BaseSettings):
     backends_dir: str = "/data/backends"
     backend_auto_update: bool = False
     backend_update_interval: str = "24h"  # minimum 1h
+    backend_prereleases: bool = False  # worker default for auto-update loop; overridden per-request by Settings UI
     # for testing only: obscura's "latest release" JSON (GitHub shape)
     obscura_releases_url: str = "https://api.github.com/repos/h4ckf0r0day/obscura/releases/latest"
     # fallback Camoufox build source (GitHub releases API of a mirror repo) when the official releases fail; "" = off

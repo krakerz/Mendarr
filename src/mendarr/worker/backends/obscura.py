@@ -49,7 +49,12 @@ async def _check_proxy(proxy: ProxySpec, timeout: float = 5.0) -> None:
 
 
 async def _find_obscura_binary(settings: Settings) -> str:
-    """Find the obscura binary: an updated build in the backends dir first, then PATH or common locations."""
+    """Find the obscura binary: a custom mount first, then an updated build, then PATH or common locations."""
+    from mendarr.worker.backend_updates import obscura_custom
+
+    custom = obscura_custom(settings)
+    if custom is not None:
+        return str(custom)
     overlay = Path(settings.backends_dir) / "obscura" / "current" / "obscura"
     if overlay.is_file() and os.access(overlay, os.X_OK):
         # the volume is writable: use the updated binary only while it matches its manifest (hashed in a thread)

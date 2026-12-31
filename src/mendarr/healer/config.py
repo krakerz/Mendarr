@@ -187,6 +187,10 @@ class UiConfig(_Model):
     hide_unused_days: int = Field(3, ge=0, le=365)  # Overview hides domains with no request for this long; 0 = never
 
 
+class BackendsConfig(_Model):
+    prereleases: dict[Literal["camoufox", "patchright", "obscura"], bool] = Field(default_factory=dict)
+
+
 class HealerConfig(_Model):
     healer: HealerTuning = HealerTuning()
     escalation: Escalation = Escalation()
@@ -196,6 +200,7 @@ class HealerConfig(_Model):
     solver: SolverConfig = SolverConfig()
     updates: UpdatesConfig = UpdatesConfig()
     ui: UiConfig = UiConfig()
+    backends: BackendsConfig = BackendsConfig()
     domains: dict[str, DomainOverride] = {}
 
     def for_domain(self, domain: str) -> DomainPolicy:

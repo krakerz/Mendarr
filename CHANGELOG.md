@@ -5,6 +5,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.4.0] — 2026-12-31
+
+### Added
+- Modular browser backends: the browser worker image ships without bundled browsers, downloads only the configured default backend on first boot into `/data/backends`, and manages `obscura`, `camoufox`, and `patchright` uniformly (including modular `patchright install chromium`).
+- Bring Your Own Browser (BYOB) custom mounts under `/data/backends/<backend>/custom/` for `obscura`, `camoufox`, and `patchright`, taking precedence over managed builds without manifest verification.
+- Per-backend pre-release toggles (`backends.prereleases` in `mendarr.yml` and checkboxes in **Settings → Browser backends**) forwarded to worker update checks and installs.
+
 ## [1.3.1] — 2026-12-14
 
 ### Fixed

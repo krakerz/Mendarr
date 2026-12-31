@@ -36,7 +36,8 @@ def test_backends_endpoints(tmp_path):
         body = c.get("/backends", headers=auth).json()
         assert [b["name"] for b in body["backends"]] == ["obscura", "camoufox", "patchright"]
         assert c.post("/backends/nope/update", headers=auth).status_code == 404
-        assert c.post("/backends/patchright/revert", headers=auth).status_code == 404
+        assert c.post("/backends/nope/revert", headers=auth).status_code == 404
+        assert c.post("/backends/patchright/revert", headers=auth).status_code == 200
         assert c.post("/backends/restart", json={"force": True}, headers=auth).status_code == 409
 
 

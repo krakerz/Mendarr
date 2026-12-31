@@ -174,7 +174,7 @@ async def test_update_falls_back_to_mirror_install(tmp_path, monkeypatch):
         (root / "camoufox" / "config.json").write_text("{}")
 
     up = updater(tmp_path, monkeypatch, run=run)
-    monkeypatch.setattr(cm, "latest", lambda url, transport=None: build_for(data))
+    monkeypatch.setattr(cm, "latest", lambda url, transport=None, prerelease=False: build_for(data))
     monkeypatch.setattr(cm, "install", fake_install)
     st = await up.update("camoufox")
     assert st.state == "pending_restart" and st.latest_via == "mirror" and seen == ["camoufox", "mendarr-worker"]
@@ -218,7 +218,7 @@ async def test_camoufox_fetch_exit_0_without_a_build_falls_back_to_mirror(tmp_pa
         (root / "camoufox" / "config.json").write_text("{}")
 
     up = updater(tmp_path, monkeypatch, run=run)
-    monkeypatch.setattr(cm, "latest", lambda url, transport=None: object())
+    monkeypatch.setattr(cm, "latest", lambda url, transport=None, prerelease=False: object())
     monkeypatch.setattr(cm, "install", fake_install)
     st = await up.update("camoufox")
     assert st.state == "pending_restart" and st.latest_via == "mirror" and seen == ["camoufox", "mendarr-worker"]

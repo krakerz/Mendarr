@@ -237,6 +237,7 @@ def _context(request: Request, text: str | None = None, **extra: object) -> dict
             "view": request.app.state.updates.snapshot(),
         },
         "backends_view": getattr(request.app.state, "backends_view", None),
+        "backend_prereleases": dict(cfg.backends.prereleases),
         "events": _EVENTS,
         "titles": TITLES,
         **extra,
@@ -534,10 +535,38 @@ async def _refresh_backends(request: Request) -> None:
         pass  # keep the last snapshot; the action's own answer is what matters
 
 
+def _load_config(request: Request) -> HealerConfig:
+    _, text, _err = _load(_path(request))
+    try:
+        return parse(text)
+    except (ValueError, yaml.YAMLError):
+        return HealerConfig()
+
+
+@router.post("/settings/backends/prereleases")
+async def backends_prereleases_save(request: Request) -> Response:
+    def mutate(raw: dict, form) -> None:
+        pre = {b: _flag(form, f"prerelease_{b}") for b in BACKENDS if _flag(form, f"prerelease_{b}")}
+        if pre:
+            sec = _section(raw, "backends")
+            sec["prereleases"] = pre
+        else:
+            sec = raw.get("backends")
+            if isinstance(sec, dict):
+                sec.pop("prereleases", None)
+                if not sec:
+                    raw.pop("backends", None)
+
+    return await _edit(request, mutate, "Saved the backend pre-release settings", "backends")
+
+
 @router.post("/settings/backends/check")
 async def backends_check(request: Request) -> Response:
+    cfg = _load_config(request)
     try:
-        request.app.state.backends_view = await request.app.state.worker.backends_check()
+        request.app.state.backends_view = await request.app.state.worker.backends_check(
+            prereleases=dict(cfg.backends.prereleases)
+        )
     except _WORKER_ERRORS as e:
         return _backend_err(f"Backend check failed: {_worker_error(e)}")
     return _saved("Checked the backends", "backends")
@@ -558,8 +587,11 @@ async def backends_restart(request: Request) -> Response:
 async def backends_update(request: Request, name: str) -> Response:
     if name not in BACKENDS:
         return _backend_err(f"Unknown backend: {name}")
+    cfg = _load_config(request)
     try:
-        status = await request.app.state.worker.backend_update(name)
+        status = await request.app.state.worker.backend_update(
+            name, prerelease=bool(cfg.backends.prereleases.get(name, False))
+        )
     except _WORKER_ERRORS as e:
         return _backend_err(f"Update of {name} failed: {_worker_error(e)}")
     await _refresh_backends(request)

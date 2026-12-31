@@ -19,9 +19,11 @@ services:
       # - MENDARR_PROXY_USERNAME=            # HTTP(S) proxies only
       # - MENDARR_PROXY_PASSWORD=
       # - MENDARR_LOCALE=en-US               # browser language for every backend (default: exit country's main language); Settings page wins
-      # Updated obscura / Camoufox builds (Settings -> Browser backends) are kept in the volume below.
+      # Stores downloaded browsers (Settings -> Browser backends) and optional custom/ BYOB mounts;
+      # required so browsers persist across container recreates.
       # - MENDARR_BACKEND_AUTO_UPDATE=true      # install new builds on its own (default: off)
       # - MENDARR_BACKEND_UPDATE_INTERVAL=24h   # minimum 1h
+      # - MENDARR_BACKEND_PRERELEASES=false     # opt into pre-release builds for auto-updates (default: off)
       # - MENDARR_CAMOUFOX_MIRROR_URL=          # Camoufox mirror releases API for when the official ones fail (empty: off)
     volumes:
       - mendarr-backends:/data/backends

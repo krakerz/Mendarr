@@ -140,16 +140,15 @@ async def test_revert_without_previous_goes_built_in(tmp_path):
     up, _, _ = make(tmp_path)
     await up.update("obscura")
     st = await up.revert("obscura")
-    assert not (tmp_path / "obscura" / "current").exists() and st.source == "built-in" and not st.can_revert
+    assert not (tmp_path / "obscura" / "current").exists() and st.source in ("built-in", "missing") and not st.can_revert
 
 
 async def test_unknown_backend_is_a_key_error(tmp_path):
     up, _, _ = make(tmp_path)
-    for name in ("patchright", "nope"):
-        with pytest.raises(KeyError):
-            await up.update(name)
-        with pytest.raises(KeyError):
-            await up.revert(name)
+    with pytest.raises(KeyError):
+        await up.update("nope")
+    with pytest.raises(KeyError):
+        await up.revert("nope")
 
 
 async def test_camoufox_update_pending_restart(tmp_path):
@@ -201,7 +200,7 @@ def test_state_reports_auto_update_and_patchright(tmp_path):
     st = up.state()
     assert st.auto_update and st.interval_s == 3600.0
     pr = next(b for b in st.backends if b.name == "patchright")
-    assert not pr.updatable and "rebuilding" in pr.note
+    assert pr.updatable and pr.component == "Chromium"
     json.dumps(st.model_dump())
 
 
@@ -226,4 +225,129 @@ async def test_camoufox_404_is_readable(tmp_path, monkeypatch):
     state = await up.check()
     cf = next(b for b in state.backends if b.name == "camoufox")
     assert cf.state == "failed" and "GitHub releases are unavailable" in cf.error
+
+
+async def test_obscura_prerelease_vs_stable_check(tmp_path):
+    seen_paths: list[str] = []
+    stable_rel = release(tag="v1.2.0", digest="sha256:" + "a" * 64)
+    list_rels = [
+        {"tag_name": "v2.0.0-draft", "draft": True, "prerelease": True, "assets": [{"name": "obscura-x86_64-linux.tar.gz", "browser_download_url": DL}]},
+        {"tag_name": "v2.0.0-rc1", "draft": False, "prerelease": True, "assets": [{"name": "obscura-x86_64-linux.tar.gz", "browser_download_url": DL}]},
+        stable_rel,
+    ]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_paths.append(request.url.path)
+        if request.url.path.endswith("/releases/latest"):
+            return httpx.Response(200, json=stable_rel)
+        return httpx.Response(200, json=list_rels)
+
+    up = BackendUpdater(
+        Settings(backends_dir=str(tmp_path)),
+        Pool(),
+        is_idle=lambda: True,
+        request_restart=lambda: None,
+        transport=httpx.MockTransport(handler),
+    )
+    assert await up._latest_obscura(prerelease=False) == "v1.2.0"
+    assert await up._latest_obscura(prerelease=True) == "v2.0.0-rc1"
+    assert seen_paths[0].endswith("/releases/latest")
+    assert seen_paths[1].endswith("/releases")
+
+
+def test_camoufox_mirror_prerelease_selection():
+    from mendarr.worker import camoufox_mirror
+    import platform
+
+    arch = camoufox_mirror.ARCHES[platform.machine().lower()]
+    digest = "sha256:" + "b" * 64
+    releases = [
+        {
+            "tag_name": "camoufox-backup-2",
+            "name": "Camoufox backup v159.0-beta.1",
+            "prerelease": True,
+            "draft": False,
+            "assets": [{"name": f"camoufox-159.0-beta.1-lin.{arch}.zip", "browser_download_url": "https://example/pre.zip", "digest": digest}],
+        },
+        {
+            "tag_name": "camoufox-backup-1",
+            "name": "Camoufox backup v158.0",
+            "prerelease": False,
+            "draft": False,
+            "assets": [{"name": f"camoufox-158.0-lin.{arch}.zip", "browser_download_url": "https://example/stable.zip", "digest": digest}],
+        },
+    ]
+    transport = httpx.MockTransport(lambda req: httpx.Response(200, json=releases))
+    url = "https://api.github.com/repos/jo-inc/camofox-browser/releases"
+    assert camoufox_mirror.latest(url, transport=transport, prerelease=False).version == "158.0"
+    assert camoufox_mirror.latest(url, transport=transport, prerelease=True).version == "159.0-beta.1"
+
+
+async def test_patchright_modular_install_overlay_and_revert(tmp_path):
+    calls = []
+
+    async def run(cmd, *, env, timeout):
+        calls.append(cmd)
+        chrome = Path(env["PLAYWRIGHT_BROWSERS_PATH"]) / "chromium-1234" / "chrome-linux64" / "chrome"
+        chrome.parent.mkdir(parents=True)
+        chrome.write_bytes(b"#!/bin/sh\n")
+        chrome.chmod(0o755)
+        return 0, "installed"
+
+    up, pool, _ = make(tmp_path, run=run)
+    st = await up.update("patchright")
+    assert st.state == "idle" and st.source == "updated" and st.can_revert
+    assert calls == [["patchright", "install", "chromium"]]
+    assert backend_updates.patchright_overlay(Settings(backends_dir=str(tmp_path))) is not None
+    assert pool.retired == ["patchright"]
+    rev = await up.revert("patchright")
+    assert not (tmp_path / "patchright" / "current").exists() and rev.source != "updated"
+
+
+def test_byob_custom_precedence_all_backends(tmp_path):
+    s = Settings(backends_dir=str(tmp_path))
+    ob = tmp_path / "obscura" / "custom" / "obscura"
+    ob.parent.mkdir(parents=True)
+    ob.write_bytes(b"#!/bin/sh\n")
+    ob.chmod(0o755)
+    assert backend_updates.obscura_custom(s) == ob
+
+    cf = tmp_path / "camoufox" / "custom"
+    (cf / "camoufox" / "browsers").mkdir(parents=True)
+    (cf / "camoufox" / "config.json").write_text("{}")
+    assert backend_updates.camoufox_custom(s) == cf
+
+    pr = tmp_path / "patchright" / "custom" / "chrome"
+    pr.parent.mkdir(parents=True)
+    pr.write_bytes(b"#!/bin/sh\n")
+    pr.chmod(0o755)
+    assert backend_updates.patchright_custom(s) == pr
+
+    up = BackendUpdater(s, Pool(), is_idle=lambda: True, request_restart=lambda: None)
+    by_name = {b.name: b for b in up.state().backends}
+    for name in ("obscura", "camoufox", "patchright"):
+        assert by_name[name].source == "custom"
+        assert not by_name[name].updatable
+
+
+async def test_bootstrap_installs_only_default_backend(tmp_path, monkeypatch):
+    updated: list[str] = []
+    up = BackendUpdater(
+        Settings(backends_dir=str(tmp_path), default_backend="obscura"),
+        Pool(),
+        is_idle=lambda: True,
+        request_restart=lambda: None,
+    )
+    monkeypatch.setattr(up, "is_installed", lambda name: False)
+
+    async def fake_update(name, prerelease=None):
+        updated.append(name)
+        return up._status(name)
+
+    monkeypatch.setattr(up, "update", fake_update)
+    up.start()
+    assert up._bootstrap_task is not None
+    await up._bootstrap_task
+    await up.stop()
+    assert updated == ["obscura"]
 

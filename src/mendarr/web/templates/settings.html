@@ -289,9 +289,19 @@
             <button class="btn btn-sm">{{ m.icon("refresh-cw") }} Check now</button>
           </form>
         </div>
-        <div class="muted" style="font-size: 0.8125rem;">Updates the obscura binary and the Camoufox browser build on the worker, without rebuilding the image. Auto update is set on the worker (MENDARR_BACKEND_AUTO_UPDATE){% if bv and bv.auto_update and bv.interval_s %}, every {{ (bv.interval_s / 3600)|round(1) }}h{% endif %}.</div>
+        <div class="muted" style="font-size: 0.8125rem;">Manages modular browser backends (<code>obscura</code>, <code>camoufox</code>, <code>patchright</code>) stored under <code>/data/backends</code> on the worker, plus optional user-mounted <code>/data/backends/&lt;name&gt;/custom/</code> builds. Auto update is set on the worker (MENDARR_BACKEND_AUTO_UPDATE){% if bv and bv.auto_update and bv.interval_s %}, every {{ (bv.interval_s / 3600)|round(1) }}h{% endif %}.</div>
       </div>
     </div>
+    <form method="post" action="/ui/settings/backends/prereleases" class="form-grid" style="margin-bottom: 12px;">
+      {{ m.csrf_field() }}
+      <label>Pre-releases</label>
+      <div class="checks">
+        {% for name in ["obscura", "camoufox", "patchright"] %}
+        <label><input type="checkbox" name="prerelease_{{ name }}"{% if backend_prereleases.get(name) %} checked{% endif %}> {{ name }}</label>
+        {% endfor %}
+        <button class="btn btn-sm">{{ m.icon("save") }} Save</button>
+      </div>
+    </form>
     {% if bv is not none %}
     <div class="table-wrap" style="width: 100%;">
     <table class="data" style="width: 100%;">
@@ -300,19 +310,23 @@
         {% for b in bv.backends %}
         <tr>
           <td class="cell-main">{{ b.name }}</td>
-          <td>{{ "Chromium (pinned)" if b.name == "patchright" else (b.component or "-") }}</td>
-          <td>{{ b.installed or "unknown" }}<span class="cell-sub">{{ "updated" if b.source == "updated" else "built-in" }}</span></td>
-          <td>{% if b.name == "patchright" %}<span class="muted">-</span>{% else %}{{ b.latest or "-" }}{% if b.latest and b.latest_via == "mirror" %}<span class="cell-sub" title="jo-inc/camofox-browser">via mirror</span>{% endif %}{% endif %}</td>
+          <td>{{ b.component or "-" }}</td>
+          <td>{{ b.installed or "unknown" }}<span class="cell-sub">{% if b.source == "missing" %}not installed{% elif b.source == "custom" %}custom{% elif b.source == "updated" %}updated{% else %}built-in{% endif %}</span></td>
+          <td>{{ b.latest or "-" }}{% if b.latest and b.latest_via == "mirror" %}<span class="cell-sub" title="jo-inc/camofox-browser">via mirror</span>{% endif %}</td>
           <td>{% if b.state == "failed" %}failed: {{ b.error }}{% elif b.state == "pending_restart" %}waiting for a worker restart{% elif b.state == "idle" %}{% if b.error %}{{ b.error }}{% else %}<span class="muted">-</span>{% endif %}{% else %}{{ b.state }}{% endif %}</td>
           <td class="muted">{{ b.checked_at|ts if b.checked_at else "-" }}</td>
           <td class="actions-cell">
             <div class="btn-row">
-              {% if b.name == "patchright" %}
-              <span class="muted" style="font-size: 0.8125rem;">rebuild image</span>
+              {% if b.source == "custom" %}
+              <span class="muted" style="font-size: 0.8125rem;">custom mount</span>
               {% else %}
               <form method="post" action="/ui/settings/backends/{{ b.name }}/update">
                 {{ m.csrf_field() }}
+                {% if b.source == "missing" %}
+                <button class="btn btn-sm"{% if not (b.updatable and b.state not in ("updating", "pending_restart")) %} disabled{% endif %}>{{ m.icon("circle-arrow-up") }} Install</button>
+                {% else %}
                 <button class="btn btn-sm"{% if not (b.updatable and b.latest and b.latest != b.installed and b.state not in ("updating", "pending_restart")) %} disabled{% endif %}>{{ m.icon("circle-arrow-up") }} Update</button>
+                {% endif %}
               </form>
               {% endif %}
               {% if b.can_revert %}
@@ -341,7 +355,7 @@
       </tbody>
     </table>
     </div>
-    {% for b in bv.backends if b.note and b.name != "patchright" %}
+    {% for b in bv.backends if b.note %}
     <p class="table-note">{{ b.name }}: {{ b.note }}</p>
     {% endfor %}
     {% endif %}
