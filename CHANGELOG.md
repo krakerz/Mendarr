@@ -5,6 +5,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.5.1] — 2026-12-31
+
+### Fixed
+- Updated `mendarr-worker smoke` (`server.py`) and exit-IP main-locale lookup (`locale.py`) to import `camoucat.sync_api.Camoucat` and `camoucore.{geolocation,locales}` instead of the removed `camoufox` package, fixing Camoucat install/update smoke-check failures (`ModuleNotFoundError: No module named 'camoufox'`).
+
 ## [1.5.0] — 2026-12-31
 
 ### Changed

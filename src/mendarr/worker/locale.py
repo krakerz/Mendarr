@@ -17,8 +17,8 @@ def main_locale(ip: str) -> str | None:
     launch the same while the timezone and position still follow the IP.
     """
     try:
-        from camoufox.geolocation import get_geolocation
-        from camoufox.locales import SELECTOR, normalize_locale
+        from camoucore.geolocation import get_geolocation
+        from camoucore.locales import SELECTOR, normalize_locale
 
         region = get_geolocation(ip).locale.region
         if not region:

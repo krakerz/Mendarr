@@ -348,7 +348,7 @@ def smoke() -> None:
     import time
     from pathlib import Path
 
-    from camoufox.sync_api import Camoufox
+    from camoucat.sync_api import Camoucat
 
     os.environ.setdefault("DISPLAY", ":1")
     xvfb = None
@@ -358,7 +358,7 @@ def smoke() -> None:
         xvfb = subprocess.Popen(["Xvfb", ":99", "-screen", "0", "1366x768x24", "-nolisten", "tcp"])
         time.sleep(1)
     try:
-        with Camoufox(headless=False) as browser:
+        with Camoucat(headless=False) as browser:
             page = browser.new_page()
             page.goto("about:blank")
             print(page.evaluate("navigator.userAgent"))
