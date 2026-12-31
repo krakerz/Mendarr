@@ -148,6 +148,12 @@
       <label>Give up after</label><input name="give_up_after" value="{{ dur.give_up_after }}" placeholder="{{ dur.defaults.give_up_after }}">
       <label>Replay timeout</label><input name="replay_timeout_s" value="{{ dur.replay_timeout_s }}" placeholder="{{ dur.defaults.replay_timeout_s }}">
       <label>Cross-replay max</label><input name="cross_replay_max" value="{{ cfg.healer.cross_replay_max }}">
+      <label>Auto-promote</label>
+      <div class="checks">
+        <label><input type="checkbox" name="auto_promote"{% if cfg.healer.auto_promote %} checked{% endif %}> Promote candidates after enough passing replays</label>
+      </div>
+      <label>Auto-promote after</label><input name="auto_promote_after" value="{{ cfg.healer.auto_promote_after }}">
+      <label>Confirm interval</label><input name="confirm_interval_s" value="{{ dur.confirm_interval_s }}" placeholder="{{ dur.defaults.confirm_interval_s }}">
       <span></span>
       <div>
         <button class="btn btn-primary">{{ m.icon("save") }} Save budgets</button>
@@ -207,8 +213,8 @@
       <label>Default backend</label>
       <div>
         <select name="default_backend">
-          <option value=""{% if not solver.default_backend %} selected{% endif %}>use environment ({{ solver.env_backend }})</option>
-          {% for b in solver.backends %}<option value="{{ b }}"{% if solver.default_backend == b %} selected{% endif %}>{{ b }}</option>{% endfor %}
+          <option value=""{% if not solver.default_backend %} selected{% endif %}>use environment ({{ solver.env_backend|backend_label }})</option>
+          {% for b in solver.backends %}<option value="{{ b }}"{% if solver.default_backend == b %} selected{% endif %}>{{ b|backend_label }}</option>{% endfor %}
         </select>
         <div class="hint">Browser engine for automated solves whose plugin sets no backend of its own (a plugin's own backend always wins)</div>
       </div>
@@ -227,6 +233,37 @@
       <div>
         <input name="locale" value="{{ solver.locale }}" placeholder="empty = worker setting / exit country's main language">
         <div class="hint">e.g. en-US; applies to every backend; a browser picks it up on its next launch (busy browsers with an open session or manual solve keep their language until they are free)</div>
+      </div>
+      <label>GPU</label>
+      <div>
+        <div class="gpu-status">
+          {% if worker_info is none %}
+          <span class="badge badge-off">unknown</span>
+          <span class="muted">worker not reachable</span>
+          {% elif worker_info.gpu_mode == "off" %}
+          <span class="badge badge-off">off</span>
+          <span class="muted"><code>MENDARR_GPU=off</code></span>
+          {% elif worker_info.gpu_active %}
+          <span class="badge badge-active">active</span>
+          {% if worker_info.gpu_device %}<code>{{ worker_info.gpu_device }}</code>{% else %}<span>forced on</span>{% endif %}
+          {% else %}
+          <span class="badge badge-off">none</span>
+          <span class="muted">WebGL runs in software</span>
+          {% endif %}
+        </div>
+        {% if worker_info is not none and worker_info.gpu_mode != "off" and worker_info.gpu_active %}
+        <div class="gpu-renderer">
+          {% if worker_info.gpu_renderer %}<code>{{ worker_info.gpu_renderer }}</code>{% else %}<span class="muted">renderer shown after patchright's first launch</span>{% endif %}
+        </div>
+        {% endif %}
+        <div class="hint">Hardware GPU passed to patchright for WebGL. <a href="https://github.com/krakerz/mendarr#gpu-for-webgl-optional" target="_blank" rel="noopener noreferrer">Setup guide</a></div>
+      </div>
+      <label>WebGL</label>
+      <div>
+        <div class="checks">
+          <label><input type="checkbox" name="webgl"{% if solver.webgl %} checked{% endif %}> Allow WebGL in Camoucat</label>
+        </div>
+        <div class="hint">Off (recommended): Camoucat draws WebGL in software even with a GPU, and Cloudflare keeps re-showing its challenge to a software renderer. A site that needs WebGL: use patchright with a GPU, or turn WebGL on in that site's <strong>Browser</strong> card on its plugin page.</div>
       </div>
       <span></span>
       <div>
@@ -275,21 +312,22 @@
     </div>
   </section>
 
-  <section id="backends" class="card">
+  <section id="backends" class="card" data-backends-url="/ui/settings/backends.json" data-sprite="/ui/static/vendor/lucide/sprite.svg?v={{ asset_v }}">
     <div class="card-head">
       <h2>{{ m.icon("circle-arrow-up") }} Browser backends</h2>
+      <span class="badge badge-warn backends-worker-notice" data-worker-notice hidden role="status" aria-live="polite">Worker restarting…</span>
     </div>
     {% set bv = backends_view %}
     <div class="card-sub-row">
       <div>
         <div class="backends-status">
-          <span style="font-weight: 500; font-size: 0.875rem;">{% if bv is none %}Not checked yet{% else %}Auto update: {{ "on" if bv.auto_update else "off" }}{% endif %}</span>
+          <span data-backends-auto style="font-weight: 500; font-size: 0.875rem;">{% if bv is none %}Not checked yet{% else %}Auto update: {{ "on" if bv.auto_update else "off" }}{% endif %}</span>
           <form method="post" action="/ui/settings/backends/check">
             {{ m.csrf_field() }}
             <button class="btn btn-sm">{{ m.icon("refresh-cw") }} Check now</button>
           </form>
         </div>
-        <div class="muted" style="font-size: 0.8125rem;">Manages modular browser backends (<code>obscura</code>, <code>camoufox</code>, <code>patchright</code>) stored under <code>/data/backends</code> on the worker, plus optional user-mounted <code>/data/backends/&lt;name&gt;/custom/</code> builds. Auto update is set on the worker (MENDARR_BACKEND_AUTO_UPDATE){% if bv and bv.auto_update and bv.interval_s %}, every {{ (bv.interval_s / 3600)|round(1) }}h{% endif %}.</div>
+        <div class="muted" style="font-size: 0.8125rem;">Manages modular browser backends (<code>obscura</code>, <code>camoucat</code>, <code>patchright</code>) stored under <code>/data/backends</code> on the worker, plus optional user-mounted <code>/data/backends/&lt;name&gt;/custom/</code> builds. Auto update is set on the worker (MENDARR_BACKEND_AUTO_UPDATE){% if bv and bv.auto_update and bv.interval_s %}, every {{ (bv.interval_s / 3600)|round(1) }}h{% endif %}.</div>
       </div>
     </div>
     <form method="post" action="/ui/settings/backends/prereleases" class="form-grid" style="margin-bottom: 12px;">
@@ -297,25 +335,29 @@
       <label>Pre-releases</label>
       <div class="checks">
         {% for name in ["obscura", "camoufox", "patchright"] %}
-        <label><input type="checkbox" name="prerelease_{{ name }}"{% if backend_prereleases.get(name) %} checked{% endif %}> {{ name }}</label>
+        <label><input type="checkbox" name="prerelease_{{ name }}"{% if backend_prereleases.get(name) %} checked{% endif %}> {{ name|backend_label }}</label>
         {% endfor %}
         <button class="btn btn-sm">{{ m.icon("save") }} Save</button>
       </div>
     </form>
+    <div data-backends-table-slot>
     {% if bv is not none %}
     <div class="table-wrap" style="width: 100%;">
-    <table class="data" style="width: 100%;">
+    <table class="data backends-table" style="width: 100%;">
       <thead><tr><th>Backend</th><th>Component</th><th>Installed</th><th>Latest</th><th>State</th><th>Last check</th><th class="num">Actions</th></tr></thead>
       <tbody>
         {% for b in bv.backends %}
-        <tr>
-          <td class="cell-main">{{ b.name }}</td>
-          <td>{{ b.component or "-" }}</td>
-          <td>{{ b.installed or "unknown" }}<span class="cell-sub">{% if b.source == "missing" %}not installed{% elif b.source == "custom" %}custom{% elif b.source == "updated" %}updated{% else %}built-in{% endif %}</span></td>
-          <td>{{ b.latest or "-" }}{% if b.latest and b.latest_via == "mirror" %}<span class="cell-sub" title="jo-inc/camofox-browser">via mirror</span>{% endif %}</td>
-          <td>{% if b.state == "failed" %}failed: {{ b.error }}{% elif b.state == "pending_restart" %}waiting for a worker restart{% elif b.state == "idle" %}{% if b.error %}{{ b.error }}{% else %}<span class="muted">-</span>{% endif %}{% else %}{{ b.state }}{% endif %}</td>
-          <td class="muted">{{ b.checked_at|ts if b.checked_at else "-" }}</td>
-          <td class="actions-cell">
+        {% set is_busy = b.state in ("updating", "checking") %}
+        {% set phase_map = {"downloading": "Downloading…", "extracting": "Extracting…", "smoke test": "Smoke test…", "verifying": "Verifying…", "installing": "Installing…"} %}
+        {% set phase_text = phase_map.get(b.phase, (b.phase[:1]|upper ~ b.phase[1:] ~ "…") if b.phase else "Looking up the release…") %}
+        <tr data-backend="{{ b.name }}" data-state="{{ b.state }}" data-installed="{{ b.installed or '' }}">
+          <td class="cell-main">{{ b.name|backend_label }}</td>
+          <td data-cell="component">{{ b.component or "-" }}</td>
+          <td data-cell="installed">{{ b.installed or "unknown" }}<span class="cell-sub">{% if b.source == "missing" %}not installed{% elif b.source == "custom" %}custom{% elif b.source == "updated" %}updated{% else %}built-in{% endif %}</span></td>
+          <td data-cell="latest">{{ b.latest or "-" }}{% if b.latest and b.latest_via == "mirror" %}<span class="cell-sub" title="jo-inc/camofox-browser">via mirror</span>{% endif %}</td>
+          <td class="backend-state-cell" data-cell="state">{% if is_busy %}{% if b.progress is not none %}{% set pct = [[(b.progress * 100)|round|int, 0]|max, 100]|min %}{% set bytes_text = ("%.1f / %.1f MB"|format(b.done_bytes / 1048576, b.total_bytes / 1048576)) if b.total_bytes else ("%d%%"|format(pct)) %}<div class="backend-progress" data-mode="det"><div class="backend-progress-head"><span class="backend-phase">{{ phase_text }}</span><span class="backend-bytes tnum">{{ bytes_text }}</span></div><div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ pct }}" aria-label="{{ b.name|backend_label }} {{ phase_text }}" aria-valuetext="{{ phase_text }} {{ bytes_text }}"><div class="progress-fill" style="width: {{ pct }}%;"></div></div></div>{% else %}<div class="backend-progress" data-mode="indet"><div class="backend-progress-head"><span class="backend-phase">{{ phase_text }}</span></div><div class="progress-track progress-indeterminate" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-label="{{ b.name|backend_label }} {{ phase_text }}" aria-valuetext="{{ phase_text }}"><div class="progress-fill"></div></div></div>{% endif %}{% elif b.state == "failed" %}<span class="backend-failed">failed: {{ b.error }}</span>{% elif b.state == "pending_restart" %}<span class="badge badge-pending">Restarting worker to load it</span>{% elif b.state == "idle" %}{% if b.error %}<span class="backend-failed">{{ b.error }}</span>{% else %}<span class="muted">-</span>{% endif %}{% else %}{{ b.state }}{% endif %}</td>
+          <td class="muted nowrap" data-cell="checked_at">{{ b.checked_at|ts if b.checked_at else "-" }}</td>
+          <td class="actions-cell" data-cell="actions">
             <div class="btn-row">
               {% if b.source == "custom" %}
               <span class="muted" style="font-size: 0.8125rem;">custom mount</span>
@@ -323,26 +365,26 @@
               <form method="post" action="/ui/settings/backends/{{ b.name }}/update">
                 {{ m.csrf_field() }}
                 {% if b.source == "missing" %}
-                <button class="btn btn-sm"{% if not (b.updatable and b.state not in ("updating", "pending_restart")) %} disabled{% endif %}>{{ m.icon("circle-arrow-up") }} Install</button>
+                <button class="btn btn-sm"{% if not (b.updatable and b.state not in ("updating", "checking", "pending_restart")) %} disabled{% endif %}>{{ m.icon("circle-arrow-up") }} Install</button>
                 {% else %}
-                <button class="btn btn-sm"{% if not (b.updatable and b.latest and b.latest != b.installed and b.state not in ("updating", "pending_restart")) %} disabled{% endif %}>{{ m.icon("circle-arrow-up") }} Update</button>
+                <button class="btn btn-sm"{% if not (b.updatable and b.latest and b.latest != b.installed and b.state not in ("updating", "checking", "pending_restart")) %} disabled{% endif %}>{{ m.icon("circle-arrow-up") }} Update</button>
                 {% endif %}
               </form>
               {% endif %}
               {% if b.can_revert %}
               <form method="post" action="/ui/settings/backends/{{ b.name }}/revert">
                 {{ m.csrf_field() }}
-                <button class="btn btn-sm"{% if b.state == "updating" %} disabled{% endif %}>Revert</button>
+                <button class="btn btn-sm"{% if is_busy %} disabled{% endif %}>Revert</button>
               </form>
               {% endif %}
             </div>
           </td>
         </tr>
         {% if b.state == "pending_restart" %}
-        <tr>
+        <tr class="backend-restart-row" data-backend-restart="{{ b.name }}">
           <td colspan="7">
             <div class="row" style="justify-content: space-between;">
-              <span class="muted" style="font-size: 0.8125rem;">The worker restarts to load the new {{ b.name }} build; it waits until no session or manual solve is open.</span>
+              <span class="muted" style="font-size: 0.8125rem;">The worker restarts to load the new {{ b.name|backend_label }} build; it waits until no session or manual solve is open.</span>
               <form method="post" action="/ui/settings/backends/restart" onsubmit="return confirm('Restart the worker now? Open sessions and manual solves are closed.')">
                 {{ m.csrf_field() }}
                 <button class="btn btn-sm btn-danger">{{ m.icon("refresh-cw") }} Restart now (closes open sessions)</button>
@@ -355,10 +397,16 @@
       </tbody>
     </table>
     </div>
+    {% endif %}
+    </div>
+    <div data-backends-notes>
+    {% if bv is not none %}
     {% for b in bv.backends if b.note %}
-    <p class="table-note">{{ b.name }}: {{ b.note }}</p>
+    <p class="table-note">{{ b.name|backend_label }}: {{ b.note }}</p>
     {% endfor %}
     {% endif %}
+    </div>
+    <script src="/ui/static/js/backends.js?v={{ asset_v }}" defer></script>
   </section>
 
   <section id="notify" class="card">

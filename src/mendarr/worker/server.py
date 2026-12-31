@@ -38,6 +38,7 @@ from mendarr.rpc import (
     SolveResult,
     WorkerInfo,
 )
+from mendarr.worker import gpu
 from mendarr.worker.backend_updates import BackendUpdater, camoufox_custom, camoufox_overlay
 from mendarr.worker.backends import BACKENDS, UpstreamUnreachable, camoufox, patchright, obscura
 from mendarr.worker.backends.camoufox import Launcher
@@ -198,6 +199,8 @@ def create_app(
         ok = all(all(s.values()) for s in slots.values())
         return {"status": "ok" if ok else "degraded", "slots": slots}
 
+    gpu_state = gpu.detect(settings.gpu)  # logs the GPU line once at start
+
     @app.get("/info")
     def info() -> WorkerInfo:
         return WorkerInfo(
@@ -207,6 +210,10 @@ def create_app(
             cookie_check=checker.mode,
             impersonate=checker.target,
             proxy=str(upstream) if upstream else None,
+            gpu_mode=settings.gpu,
+            gpu_active=gpu_state.active,
+            gpu_device=gpu_state.device,
+            gpu_renderer=gpu.renderer(),
         )
 
     @app.post("/solve")
@@ -305,8 +312,11 @@ def create_app(
 
     @app.post("/backends/{name}/update")
     async def backend_update(name: str, req: BackendUpdateRequest | None = Body(default=None)) -> BackendStatus:
+        prerelease = req.prerelease if req else None
         try:
-            return await updater.update(name, prerelease=req.prerelease if req else None)
+            if req and req.background:
+                return updater.start_update(name, prerelease=prerelease)
+            return await updater.update(name, prerelease=prerelease)
         except KeyError:
             raise HTTPException(404, f"backend {name!r} cannot be updated here") from None
 

@@ -30,7 +30,7 @@
   <div class="field" style="margin-bottom: 12px;">
     <div style="font-size: 0.8125rem; font-weight: 500; color: var(--muted); margin-bottom: 4px;">Target URL</div>
     <div><code>{{ s.url }}</code></div>
-    <div style="font-size: 0.8125rem; font-weight: 500; color: var(--muted); margin-top: 8px;">Backend: <code>{{ s.backend }}</code></div>
+    <div style="font-size: 0.8125rem; font-weight: 500; color: var(--muted); margin-top: 8px;">Backend: <code>{{ s.backend|backend_label }}</code></div>
   </div>
   {% include "_manual_status.html" %}
 </div>

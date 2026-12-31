@@ -55,6 +55,9 @@ def _budgets(**over):
         "give_up_after": "7d",
         "replay_timeout_s": "60",
         "enabled": "on",
+        "auto_promote": "on",
+        "auto_promote_after": "3",
+        "confirm_interval_s": "6h",
     }
     return {**form, **over}
 
@@ -69,12 +72,27 @@ def test_budgets(ui_client):
 
 def test_budgets_leave_default_durations_unset(ui_client):
     # an empty field keeps the default (shown as placeholder) instead of pinning today's value in the file
-    blank = {k: "" for k in ("poll_s", "llm_wait_s", "give_up_after", "replay_timeout_s")}
+    blank = {k: "" for k in ("poll_s", "llm_wait_s", "give_up_after", "replay_timeout_s", "confirm_interval_s")}
     assert _post(ui_client, "/ui/settings/budgets", **_budgets(**blank)).status_code == 303
     healer = _read(ui_client)["healer"]
     assert not set(blank) & set(healer)
     page = ui_client.get("/ui/settings").text
     assert 'name="replay_timeout_s" value="" placeholder="2m"' in page
+
+
+def test_budgets_auto_promote(ui_client):
+    assert _post(ui_client, "/ui/settings/budgets", **_budgets(auto_promote_after="0")).status_code == 400
+    assert not _path(ui_client).exists()
+    form = _budgets()
+    del form["auto_promote"]
+    assert _post(ui_client, "/ui/settings/budgets", **form).status_code == 303
+    assert _read(ui_client)["healer"]["auto_promote"] is False
+    assert _post(ui_client, "/ui/settings/budgets", **_budgets(auto_promote_after="5")).status_code == 303
+    healer = _read(ui_client)["healer"]
+    assert healer["auto_promote"] is True and healer["auto_promote_after"] == 5 and healer["confirm_interval_s"] == "6h"
+    page = ui_client.get("/ui/settings").text
+    assert 'name="events" value="auto_promoted"' in page
+    assert "default_proposed" not in page.split('name="events"', 1)[1].split("</form>", 1)[0]
 
 
 def test_raw_yaml(ui_client):
@@ -227,6 +245,13 @@ def test_solver_settings(ui_client):
     assert _post(ui_client, "/ui/settings/solver", default_backend="chrome").status_code == 400
 
 
+def test_solver_webgl_setting(ui_client):
+    assert _post(ui_client, "/ui/settings/solver", default_backend="", webgl="on").status_code == 303
+    assert _read(ui_client)["solver"] == {"webgl": True}
+    _post(ui_client, "/ui/settings/solver", default_backend="")
+    assert _read(ui_client)["solver"] == {}
+
+
 def test_solver_locale_setting(ui_client):
     assert _post(ui_client, "/ui/settings/solver", default_backend="", locale=" en-US ").status_code == 303
     assert _read(ui_client)["solver"] == {"locale": "en-US"}
@@ -309,6 +334,25 @@ def test_backends_loaded_on_page_get(ui_client, fake_worker):
     assert "Auto update: on" in page and ui_client.app.state.backends_view is not None
     ui_client.get("/ui/settings")
     assert len(calls) == 1  # fetched once; later GETs use the stored view
+
+
+def test_worker_info_loaded_on_page_get(ui_client, fake_worker, monkeypatch):
+    from mendarr.api.worker_client import WorkerUnavailable
+
+    async def down():
+        raise WorkerUnavailable("down")
+
+    with monkeypatch.context() as m:
+        m.setattr(fake_worker, "info", down)
+        ui_client.app.state.worker_info = None
+        assert ui_client.get("/ui/settings").status_code == 200
+        assert ui_client.app.state.worker_info is None
+    assert ui_client.get("/ui/settings").status_code == 200
+    info = ui_client.app.state.worker_info
+    assert info is not None and info.slots == 2
+    monkeypatch.setattr(fake_worker, "info", down)
+    assert ui_client.get("/ui/settings").status_code == 200
+    assert ui_client.app.state.worker_info is info  # the last known info stays
 
 
 def test_backends_check_stores_view_and_renders(ui_client, fake_worker):
@@ -404,9 +448,9 @@ def test_backends_prereleases_save_and_forward(ui_client, fake_worker):
     assert _post(ui_client, "/ui/settings/backends/check").status_code == 303
     assert ("backends_check", {"obscura": True, "patchright": True}) in calls
     assert _post(ui_client, "/ui/settings/backends/obscura/update").status_code == 303
-    assert ("backend_update", "obscura", True) in calls
+    assert ("backend_update", "obscura", True, True) in calls  # prerelease, background
     assert _post(ui_client, "/ui/settings/backends/camoufox/update").status_code == 303
-    assert ("backend_update", "camoufox", False) in calls
+    assert ("backend_update", "camoufox", None, True) in calls  # unset: the worker default
 
     # unchecking all removes backends section cleanly
     assert _post(ui_client, "/ui/settings/backends/prereleases").status_code == 303
@@ -446,3 +490,30 @@ def test_extra_body_json(ui_client):
         assert _path(ui_client).read_text() == before
     assert _post(ui_client, "/ui/settings/llm/pc", extra_body="  ", **form).status_code == 303
     assert "extra_body" not in _read(ui_client)["llm"]["profiles"]["pc"]
+
+
+def test_backends_json_up_and_down(ui_client, fake_worker):
+    from mendarr.api.worker_client import WorkerUnavailable
+
+    _fake_backends(fake_worker, backends=WorkerUnavailable("connection refused"))
+    ui_client.app.state.backends_view = None
+    r = ui_client.get("/ui/settings/backends.json")
+    assert r.status_code == 200 and r.json() == {"ok": False, "worker": "down", "backends": []}
+
+    live = _backend(state="updating", phase="downloading", progress=0.5, done_bytes=5, total_bytes=10)
+    _fake_backends(fake_worker, backends=_state(live))
+    body = ui_client.get("/ui/settings/backends.json").json()
+    assert body["ok"] is True and body["worker"] == "up" and body["backends"] == [live.model_dump()]
+
+    _fake_backends(fake_worker, backends=TimeoutError())  # restarting: the last seen view
+    body = ui_client.get("/ui/settings/backends.json").json()
+    assert body["worker"] == "down" and body["backends"] == [live.model_dump()]
+
+
+def test_backend_update_runs_in_background(ui_client, fake_worker):
+    calls = _fake_backends(
+        fake_worker, backend_update=_backend(state="updating"), backends=_state(_backend(state="updating"))
+    )
+    r = _post(ui_client, "/ui/settings/backends/obscura/update")
+    assert "ok=Updating%20obscura" in r.headers["location"]
+    assert ("backend_update", "obscura", None, True) in calls

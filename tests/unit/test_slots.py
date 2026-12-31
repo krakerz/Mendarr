@@ -218,3 +218,53 @@ async def test_retire_relaunches_an_idle_browser_but_not_one_with_contexts():
     b2.contexts.append(object())  # a context in use
     pool.retire("obscura")
     assert await pool.browser(1, "obscura") is b2 and len(calls) == 2
+
+
+def make_webgl_pool(**kw):
+    """Launchers that take `webgl=`; `calls` = (backend, webgl), `closed` = the closed browsers' webgl flag."""
+    calls: list[tuple[str, bool]] = []
+    closed: list[bool] = []
+
+    def launcher(backend):
+        async def launch(slot, locale=None, webgl=False):
+            calls.append((backend, webgl))
+            n = len(calls)
+
+            async def close():
+                closed.append(webgl)
+
+            return LaunchedBrowser(CtxBrowser(), f"UA-{n}", close)
+
+        return launch
+
+    pool = SlotPool(1, {"camoufox": launcher("camoufox"), "patchright": launcher("patchright")}, **kw)
+    return pool, calls, closed
+
+
+async def test_webgl_runs_in_its_own_browser():
+    pool, calls, closed = make_webgl_pool()
+    off = await pool.browser(1)
+    on = await pool.browser(1, webgl=True)
+    assert on is not off
+    assert await pool.browser(1) is off and await pool.browser(1, webgl=True) is on
+    assert calls == [("camoufox", False), ("camoufox", True)]
+    assert closed == []
+    assert pool.user_agent(1) == "UA-1"
+    assert pool.user_agent(1, webgl=True) == "UA-2"
+
+
+async def test_webgl_is_ignored_for_other_backends():
+    pool, calls, _ = make_webgl_pool()
+    b = await pool.browser(1, "patchright")
+    assert await pool.browser(1, "patchright", webgl=True) is b
+    assert calls == [("patchright", False)]
+
+
+async def test_idle_webgl_variant_is_reaped():
+    now = [0.0]
+    pool, _, closed = make_webgl_pool(idle_s=10, clock=lambda: now[0])
+    await pool.browser(1, webgl=True)
+    now[0] = 11.0
+    await pool.reap_idle()
+    assert closed == [True]
+    assert pool.user_agent(1, webgl=True) == ""

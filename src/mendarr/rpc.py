@@ -78,6 +78,7 @@ class SolveRequest(BaseModel):
     trace: bool = False  # attach TraceData when the run fails or ends on a challenge/block page
     locale: str | None = None  # Settings-page browser language; None = the worker's own (MENDARR_LOCALE / exit country)
     default_backend: str | None = None  # for plugins without META["backend"]; None = the worker's camoufox
+    webgl: bool | None = None  # Camoucat WebGL for this site (solver.webgl / domains.<d>.webgl); None = worker default, blocked
     background: bool = False  # cookie refresher: answer no_slot at once instead of queueing behind real requests
 
 
@@ -150,6 +151,7 @@ class CheckRequest(BaseModel):
     proxy: ProxySpec | None = None
     timeout_s: float = 15
     locale: str | None = None  # Settings-page browser language; None = the worker's own
+    webgl: bool | None = None  # as SolveRequest.webgl: the check runs in the same Camoucat variant as the solve
     background: bool = False  # cookie refresher: in browser check mode answer no_slot at once when no slot is free
 
 
@@ -190,6 +192,10 @@ class WorkerInfo(BaseModel):
     cookie_check: Literal["curl", "browser"] = "curl"
     impersonate: str | None = None
     proxy: str | None = None  # upstream proxy as scheme://host:port; None = direct
+    gpu_mode: Literal["auto", "on", "off"] = "auto"  # MENDARR_GPU
+    gpu_active: bool = False  # patchright runs with the GPU flags
+    gpu_device: str = ""  # render node in use, e.g. /dev/dri/renderD128
+    gpu_renderer: str = ""  # WebGL renderer patchright reported at its last launch; "" = not launched yet
 
 
 class BackendStatus(BaseModel):
@@ -205,6 +211,11 @@ class BackendStatus(BaseModel):
     updatable: bool = False
     can_revert: bool = False  # an updated version is active
     note: str = ""
+    # live update progress; "" outside an update
+    phase: str = ""  # "" | "downloading" | "extracting" | "verifying" | "installing" | "smoke test"
+    progress: float | None = None  # 0.0-1.0 of the current download, None = indeterminate
+    done_bytes: int = 0
+    total_bytes: int = 0  # 0 = unknown
 
 
 class BackendCheckRequest(BaseModel):
@@ -213,6 +224,7 @@ class BackendCheckRequest(BaseModel):
 
 class BackendUpdateRequest(BaseModel):
     prerelease: bool | None = None
+    background: bool = False  # True: answer at once, the update runs on its own
 
 
 class BackendsState(BaseModel):

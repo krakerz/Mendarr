@@ -138,6 +138,21 @@ async def test_camoufox_direct_launch(monkeypatch):
     await cf.launch(1, settings=settings)
     assert "proxy" not in seen[0] and "firefox_user_prefs" not in seen[0]
     assert seen[0]["geoip"] is settings.geoip
+    assert seen[0]["screen"].max_width == 1366 and seen[0]["screen"].max_height == 768
+    assert seen[0]["block_webgl"] is True and seen[0]["i_know_what_im_doing"] is True
+
+
+async def test_camoufox_webgl_on_launch(monkeypatch):
+    pytest.importorskip("camoucat")
+    import camoucat.async_api
+
+    from mendarr.config import Settings
+    from mendarr.worker.backends import camoufox as cf
+
+    seen: list = []
+    monkeypatch.setattr(camoucat.async_api, "AsyncCamoucat", fake_camoufox(seen))
+    await cf.launch(1, settings=Settings(proxy_url="", geoip=False), webgl=True)
+    assert "block_webgl" not in seen[0] and "i_know_what_im_doing" not in seen[0]
 
 
 def fake_playwright(launch_kw):
@@ -174,6 +189,24 @@ async def test_patchright_proxy_launch(monkeypatch):
     assert flag in seen[0]["args"]
     await pr.launch(1, settings=Settings(proxy_url=""))
     assert "proxy" not in seen[1] and flag not in seen[1]["args"]
+
+
+async def test_patchright_gpu_flags(monkeypatch):
+    pytest.importorskip("patchright")
+    import patchright.async_api
+
+    from mendarr.config import Settings
+    from mendarr.worker import gpu
+    from mendarr.worker.backends import patchright as pr
+
+    seen: list = []
+    monkeypatch.setattr(patchright.async_api, "async_playwright", fake_playwright(seen))
+    monkeypatch.setattr(gpu, "_renderer", "")
+    await pr.launch(1, settings=Settings(proxy_url="", gpu="off"))
+    assert not set(gpu.CHROMIUM_GPU_ARGS) & set(seen[0]["args"])
+    await pr.launch(1, settings=Settings(proxy_url="", gpu="on"))
+    assert set(gpu.CHROMIUM_GPU_ARGS) <= set(seen[1]["args"])
+    assert gpu.renderer() == "UA"  # FakePage answers "UA" to every script
 
 
 async def test_obscura_check_proxy_dead_port_is_named_without_credentials():
@@ -324,7 +357,10 @@ async def test_camoufox_launch_closes_on_page_error(monkeypatch):
 
     fake_mod = types.ModuleType("camoucat.async_api")
     fake_mod.AsyncCamoucat = FakeCM
+    fake_fp = types.ModuleType("camoucat.fingerprints")
+    fake_fp.Screen = lambda **kw: kw
     monkeypatch.setitem(sys.modules, "camoucat.async_api", fake_mod)
+    monkeypatch.setitem(sys.modules, "camoucat.fingerprints", fake_fp)
     with pytest.raises(RuntimeError, match="boom"):
         await cf.launch(1, settings=Settings(geoip=False))
     assert exited == [True]

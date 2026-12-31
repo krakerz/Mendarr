@@ -13,7 +13,7 @@ from urllib.parse import quote
 
 import yaml
 from fastapi import APIRouter, Depends, Form, Request
-from fastapi.responses import RedirectResponse, Response
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 
 from mendarr.api.auth import require_user
 from mendarr.api.worker_client import WorkerRejected, WorkerUnavailable
@@ -28,7 +28,7 @@ router = APIRouter(dependencies=[Depends(require_user)])
 _LOCK = threading.Lock()
 _NAME = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 _SECRET = re.compile(r"^\$\{[A-Za-z_][A-Za-z0-9_]*\}$")
-_EVENTS = ("healed", "manual", "rollback", "default_proposed", "gave_up", "agent_wanted", "update_available")
+_EVENTS = ("healed", "manual", "rollback", "auto_promoted", "gave_up", "agent_wanted", "update_available")
 _CHANNELS = ("discord", "webhook")
 _BROKEN = "Fix the file in Raw YAML first"
 
@@ -76,6 +76,16 @@ def _write(path: Path, data: dict | str) -> str | None:
     return None
 
 
+def save_yaml(path: Path, mutate: Callable[[dict], None]) -> str | None:
+    """Locked load, mutate, validate and write of mendarr.yml. Returns an error message, None on success."""
+    with _LOCK:
+        raw, _, err = _load(path)
+        if err:
+            return _BROKEN
+        mutate(raw)
+        return _write(path, raw)
+
+
 def _secret_state(v: str | None) -> str:
     if not v:
         return "not set"
@@ -107,7 +117,7 @@ def _flag(form, key: str) -> bool:
     return form.get(key) is not None
 
 
-_HEALER_DURATIONS = ("poll_s", "llm_wait_s", "give_up_after", "replay_timeout_s")
+_HEALER_DURATIONS = ("poll_s", "llm_wait_s", "give_up_after", "replay_timeout_s", "confirm_interval_s")
 
 
 def _opt(target: dict, key: str, value: str) -> None:
@@ -228,6 +238,7 @@ def _context(request: Request, text: str | None = None, **extra: object) -> dict
             "backend_order": solver_raw.get("backend_order") or [],
             "env_backend": st.default_backend,
             "locale": solver_raw.get("locale", ""),
+            "webgl": bool(solver_raw.get("webgl", False)),
         },
         "ui": {"hide_unused_days": ui_raw.get("hide_unused_days", ""), "default": cfg.ui.hide_unused_days},
         "updates": {
@@ -237,6 +248,7 @@ def _context(request: Request, text: str | None = None, **extra: object) -> dict
             "view": request.app.state.updates.snapshot(),
         },
         "backends_view": getattr(request.app.state, "backends_view", None),
+        "worker_info": getattr(request.app.state, "worker_info", None),  # GPU row; None = worker not reached yet
         "backend_prereleases": dict(cfg.backends.prereleases),
         "events": _EVENTS,
         "titles": TITLES,
@@ -256,12 +268,7 @@ async def _edit(request: Request, mutate: Callable[[dict, object], None], messag
     form = await request.form()
     path = _path(request)
     try:
-        with _LOCK:
-            raw, _, err = _load(path)
-            if err:
-                raise _Bad(_BROKEN)
-            mutate(raw, form)
-            err = _write(path, raw)
+        err = save_yaml(path, lambda raw: mutate(raw, form))
         if err:
             raise _Bad(err)
     except _Bad as e:
@@ -277,6 +284,8 @@ async def settings_page(request: Request) -> Response:
         # local GET, no remote check; an old or unreachable worker leaves the card at "not checked"
         with contextlib.suppress(Exception):  # incl. a fake or old worker without the call
             request.app.state.backends_view = await asyncio.wait_for(request.app.state.worker.backends(), 3.0)
+    with contextlib.suppress(Exception):  # fresh on every visit: the renderer appears after patchright's first launch
+        request.app.state.worker_info = await asyncio.wait_for(request.app.state.worker.info(), 3.0)
     return _page(request)
 
 
@@ -399,10 +408,12 @@ async def budgets(request: Request) -> Response:
         manual["hold_requests"] = _flag(form, "hold_requests")
         healer = _section(raw, "healer")
         healer["enabled"] = _flag(form, "enabled")
+        healer["auto_promote"] = _flag(form, "auto_promote")
         for key, label in (
             ("daily_rounds", "Daily rounds"),
             ("trace_keep", "Traces kept"),
             ("cross_replay_max", "Cross-replay max"),
+            ("auto_promote_after", "Auto-promote after"),
         ):
             healer[key] = _int(form, key, label)
         for key in _HEALER_DURATIONS:
@@ -459,6 +470,10 @@ async def solver_save(request: Request) -> Response:
             raise _Bad("Browser language must be a tag like en, en-US or zh-Hant-TW")
         else:
             sec["locale"] = locale
+        if form.get("webgl"):
+            sec["webgl"] = True
+        else:
+            sec.pop("webgl", None)
 
     return await _edit(request, mutate, "Saved the solver settings", "solver")
 
@@ -543,6 +558,21 @@ def _load_config(request: Request) -> HealerConfig:
         return HealerConfig()
 
 
+@router.get("/settings/backends.json")
+async def backends_json(request: Request) -> Response:
+    """The Browser backends card's live state, polled by the Settings page."""
+    try:
+        view = await asyncio.wait_for(request.app.state.worker.backends(), 3.0)
+    except _WORKER_ERRORS:  # unreachable, e.g. restarting: answer with what was last seen
+        view = getattr(request.app.state, "backends_view", None)
+        up = False
+    else:
+        request.app.state.backends_view = view
+        up = True
+    backends = [b.model_dump() for b in view.backends] if view else []
+    return JSONResponse({"ok": up, "worker": "up" if up else "down", "backends": backends})
+
+
 @router.post("/settings/backends/prereleases")
 async def backends_prereleases_save(request: Request) -> Response:
     def mutate(raw: dict, form) -> None:
@@ -590,13 +620,17 @@ async def backends_update(request: Request, name: str) -> Response:
     cfg = _load_config(request)
     try:
         status = await request.app.state.worker.backend_update(
-            name, prerelease=bool(cfg.backends.prereleases.get(name, False))
+            name,
+            prerelease=cfg.backends.prereleases.get(name),  # unset: the worker default, as for check
+            background=True,
         )
     except _WORKER_ERRORS as e:
         return _backend_err(f"Update of {name} failed: {_worker_error(e)}")
     await _refresh_backends(request)
     if status.state == "failed":
         return _backend_err(f"Update of {name} failed: {status.error or 'unknown error'}")
+    if status.state == "updating":
+        return _saved(f"Updating {name}…", "backends")
     if status.state == "pending_restart":
         return _saved(
             f"{name} {status.installed or status.latest} downloaded; the worker restarts when no solve, session or manual solve is open",

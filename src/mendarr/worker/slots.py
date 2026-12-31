@@ -20,7 +20,8 @@ class SlotTimeout(Exception):
     pass
 
 
-Key = tuple[int, str, str]  # (slot, backend, proxy key); "" = the backend's default process
+# (slot, backend, proxy key, webgl); "" = the backend's default process; webgl only for camoufox
+Key = tuple[int, str, str, bool]
 
 
 class SlotPool:
@@ -68,12 +69,13 @@ class SlotPool:
         free = len(self._indexes) - len(self._busy)
         return free >= 2 or (len(self._indexes) == 1 and free == 1)
 
-    def _key(self, slot: int, backend: str, proxy: ProxySpec | None) -> Key:
+    def _key(self, slot: int, backend: str, proxy: ProxySpec | None, webgl: bool = False) -> Key:
+        gl = webgl and backend == DEFAULT_BACKEND
         if backend not in self._per_proxy or proxy is None:
-            return (slot, backend, "")
+            return (slot, backend, "", gl)
         if self._upstream and is_upstream(proxy, self._upstream.server, self._upstream.username):
-            return (slot, backend, "")
-        return (slot, backend, curl_proxy_url(proxy))  # never logged: holds credentials
+            return (slot, backend, "", gl)
+        return (slot, backend, curl_proxy_url(proxy), gl)  # never logged: holds credentials
 
     def idle(self) -> bool:
         return not self._busy
@@ -128,15 +130,21 @@ class SlotPool:
         return None
 
     async def browser(
-        self, slot: int, backend: str = DEFAULT_BACKEND, locale: str | None = None, proxy: ProxySpec | None = None
+        self,
+        slot: int,
+        backend: str = DEFAULT_BACKEND,
+        locale: str | None = None,
+        proxy: ProxySpec | None = None,
+        webgl: bool = False,
     ) -> Any:
         """The slot's browser for the backend, launched on first use. `locale` is the Settings-page language
         of the request (None = none set): a differing one relaunches an idle browser, never a busy one.
-        `proxy` = the request's proxy: a per-proxy backend runs it on its own process."""
+        `proxy` = the request's proxy: a per-proxy backend runs it on its own process.
+        `webgl` = Camoucat with WebGL on: its own process next to the default one, closed by the idle reaper."""
         launcher = self._launchers.get(backend)
         if launcher is None:
             raise BackendUnavailable(f"backend {backend!r} is not available in this worker")
-        key = self._key(slot, backend, proxy)
+        key = self._key(slot, backend, proxy, webgl)
         async with self._launch_locks[slot]:
             if key[2]:
                 await self._close_other_proxies(key)  # one per-proxy process per slot and backend
@@ -168,7 +176,13 @@ class SlotPool:
                     await self._drop_launched(key)
                     current = None
             if current is None:
-                current = await (launcher(slot, locale=locale, proxy=proxy) if key[2] else launcher(slot, locale=locale))
+                kw: dict[str, Any] = {"locale": locale}
+                if key[2]:
+                    kw["proxy"] = proxy
+                if key[3]:
+                    kw["webgl"] = True  # only then: launchers without a webgl parameter keep working
+                    log.info("slot %s %s: launching with WebGL on", slot, backend)
+                current = await launcher(slot, **kw)
                 self._launched[key] = current
                 self._launched_gen[key] = self._generation.get(backend, 0)
                 self._launched_at[key] = now
@@ -178,20 +192,29 @@ class SlotPool:
             self._last_used[key] = now
             return current.browser
 
-    def user_agent(self, slot: int, backend: str = DEFAULT_BACKEND, proxy: ProxySpec | None = None) -> str:
-        launched = self._launched.get(self._key(slot, backend, proxy))
+    def user_agent(
+        self, slot: int, backend: str = DEFAULT_BACKEND, proxy: ProxySpec | None = None, webgl: bool = False
+    ) -> str:
+        launched = self._launched.get(self._key(slot, backend, proxy, webgl))
         return launched.user_agent if launched else ""
 
-    def locale(self, slot: int, backend: str = DEFAULT_BACKEND, proxy: ProxySpec | None = None) -> str | None:
-        launched = self._launched.get(self._key(slot, backend, proxy))
+    def locale(
+        self, slot: int, backend: str = DEFAULT_BACKEND, proxy: ProxySpec | None = None, webgl: bool = False
+    ) -> str | None:
+        launched = self._launched.get(self._key(slot, backend, proxy, webgl))
         return launched.locale if launched else None
 
     def context_options(
-        self, slot: int, backend: str = DEFAULT_BACKEND, locale: str | None = None, proxy: ProxySpec | None = None
+        self,
+        slot: int,
+        backend: str = DEFAULT_BACKEND,
+        locale: str | None = None,
+        proxy: ProxySpec | None = None,
+        webgl: bool = False,
     ) -> dict[str, str]:
         """new_context kwargs for the backend's language; Camoufox sets it at launch (a context override could
         fight its fingerprint config), the Chromium backends need it per context; the request's language wins."""
-        locale = locale or self.locale(slot, backend, proxy)
+        locale = locale or self.locale(slot, backend, proxy, webgl)
         return {"locale": locale} if locale and backend != DEFAULT_BACKEND else {}
 
     async def warm(self, slot: int = 1) -> None:

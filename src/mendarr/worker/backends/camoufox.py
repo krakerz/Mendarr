@@ -33,7 +33,7 @@ class LaunchedBrowser:
     base_contexts: int = 0  # contexts an idle browser has (a CDP connection keeps its default one)
 
 
-Launcher = Callable[..., Awaitable[LaunchedBrowser]]  # (slot, locale=None): locale = the Settings-page tag
+Launcher = Callable[..., Awaitable[LaunchedBrowser]]  # (slot, locale=None[, proxy=][, webgl=True]); locale = Settings tag
 
 
 async def launch(
@@ -42,8 +42,10 @@ async def launch(
     settings: Settings,
     exit_ip: Callable[[], Awaitable[str]] | None = None,
     locale: str | None = None,
+    webgl: bool = False,
 ) -> LaunchedBrowser:
     from camoucat.async_api import AsyncCamoucat
+    from camoucat.fingerprints import Screen
 
     upstream = settings.upstream
     geoip: bool | str = settings.geoip
@@ -61,16 +63,20 @@ async def launch(
     if ip not in (None, "default", "unknown"):
         geoip = ip  # Camoufox's own lookup uses requests, which resolves DNS locally for socks5
     locale = await locale_for_ip(settings, ip, locale)
-    log.info("camoufox on display :%s: locale %s", display, locale or "default")
+    log.info("camoufox on display :%s: locale %s, WebGL %s", display, locale or "default", "on" if webgl else "blocked")
     if locale:
         extra["locale"] = locale
+    if not webgl:
+        # software WebGL (no GPU in the worker) makes Cloudflare re-show Turnstile; see NOTES 2026-12-31
+        extra |= {"block_webgl": True, "i_know_what_im_doing": True}
     async with _launch_lock:
         cm = AsyncCamoucat(
             headless=False,
             humanize=True,
             geoip=geoip,
+            screen=Screen(max_width=1366, max_height=768),
             window=(1280, 720),
-            env={**os.environ, "DISPLAY": f":{display}"},  # Camoufox replaces the env when given one
+            env={**os.environ, "DISPLAY": f":{display}"},  # Camoucat replaces the env when given one
             **extra,
         )
         browser = await cm.__aenter__()

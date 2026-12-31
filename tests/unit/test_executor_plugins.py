@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import hashlib
 import importlib.resources
 
@@ -125,7 +126,7 @@ async def test_backend_resolution():
     ex, _ = make_executor()
     seen: list[str] = []
 
-    async def fake_run(req, slot, session, deadline, egress, plugin, backend):
+    async def fake_run(req, slot, session, deadline, egress, plugin, backend, webgl):
         seen.append(backend)
         return SolveResult()
 
@@ -140,3 +141,19 @@ async def test_backend_resolution():
         req = SolveRequest(url="https://example.com/", timeout_s=10, plugin=spec(plugin_src), default_backend=default)
         await ex.solve(req)
         assert seen == [want]
+
+
+async def test_webgl_request_reaches_the_launcher():
+    pytest.importorskip("playwright")
+    seen: list[bool] = []
+
+    async def launcher(slot, locale=None, webgl=False):
+        seen.append(webgl)
+        raise LaunchAttempted
+
+    pool = SlotPool(1, launcher)
+    ex = Executor(Settings(slots=1, egress_check_url=""), pool, SessionManager(pool), Egress("", 60))
+    req = request(spec(builtin_source())).model_copy(update={"webgl": True})
+    with contextlib.suppress(LaunchAttempted):
+        await ex.solve(req)
+    assert seen == [True]

@@ -101,7 +101,15 @@ def _country_name(code: str | None) -> str:
     return COUNTRY_NAMES.get(code.upper(), code.upper())
 
 
-templates.env.filters.update(ts=_ts, ago=_ago, short_ua=_short_ua, flag=_flag, country_name=_country_name)
+def _backend_label(name: str | None) -> str:
+    if not name:
+        return ""
+    return "camoucat" if name == "camoufox" else name
+
+
+templates.env.filters.update(
+    ts=_ts, ago=_ago, short_ua=_short_ua, flag=_flag, country_name=_country_name, backend_label=_backend_label
+)
 def _asset_stamp() -> str:
     """Short hash of the static files: `?v=` on asset URLs, so a browser never keeps a stale stylesheet or sprite."""
     h = hashlib.sha256()

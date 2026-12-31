@@ -37,6 +37,26 @@
 </div>
 {% endif %}
 
+{% if scope != '_default' %}
+<section class="card" style="margin-bottom: 24px;">
+  <div class="card-head">
+    <h2>{{ m.icon("settings") }} Browser</h2>
+    <span class="badge {{ 'badge-on' if webgl_effective else 'badge-off' }}">{{ "WebGL on" if webgl_effective else "WebGL blocked" }}</span>
+  </div>
+  <p class="webgl-status">WebGL: <strong>{{ "on" if webgl_effective else "blocked" }}</strong> <span class="muted">({{ "global setting" if site_webgl is none else "site setting" }})</span></p>
+  <form method="post" action="/ui/plugins/{{ scope|urlencode }}/webgl" class="row webgl-form">
+    {{ m.csrf_field() }}
+    <select name="webgl" aria-label="WebGL for {{ scope }}">
+      <option value="default"{% if site_webgl is none %} selected{% endif %}>Follow global (currently {{ "on" if global_webgl else "blocked" }})</option>
+      <option value="on"{% if site_webgl is sameas true %} selected{% endif %}>On</option>
+      <option value="off"{% if site_webgl is sameas false %} selected{% endif %}>Blocked</option>
+    </select>
+    <button class="btn btn-primary">{{ m.icon("save") }} Save</button>
+  </form>
+  <div class="hint">Camoucat only. WebGL on gives this site its own browser; Cloudflare often re-shows its challenge with WebGL on because the worker has no GPU.</div>
+</section>
+{% endif %}
+
 <section>
   <div class="section-head">
     <h2>Version history</h2>
@@ -49,9 +69,9 @@
       {% for r in recs %}
       <tr>
         <td class="cell-main"><a class="mono" href="/ui/plugins/{{ scope|urlencode }}/v{{ r.version }}">v{{ r.version }}</a></td>
-        <td>{{ m.badge(r.status) }}</td>
+        <td class="nowrap">{{ m.badge(r.status) }}{% if r.status == "candidate" %} <span class="muted" title="Passing replays counted toward auto-promotion">{{ r.confirmations }}/{{ confirm_after }}</span>{% endif %}</td>
         <td><code>{{ r.author }}</code></td>
-        <td><code>{{ r.backend }}</code></td>
+        <td><code>{{ r.backend|backend_label }}</code></td>
         <td class="nowrap">{{ r.created|ts }}</td>
         <td><span class="tnum">{{ pct(r.ok, r.fail) }}</span> <span class="muted">({{ r.ok }}/{{ r.fail }})</span></td>
         <td>{{ ("v" ~ r.parent) if r.parent else "<span class='muted'>—</span>"|safe }}</td>

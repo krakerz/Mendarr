@@ -9,7 +9,9 @@ from fastapi import APIRouter, Depends, Form, Query, Request
 from fastapi.responses import RedirectResponse, Response
 
 from mendarr.api.auth import require_user
+from mendarr.api.ui_settings import save_yaml
 from mendarr.core.domains import registrable_domain
+from mendarr.healer.config import webgl_enabled
 from mendarr.plugins import guard
 from mendarr.plugins.guard import GuardError
 from mendarr.plugins.store import DEFAULT_SCOPE, PluginRecord, StoreError, normalize_scope
@@ -18,10 +20,32 @@ from mendarr.web import error_page, render
 
 router = APIRouter(dependencies=[Depends(require_user)])
 _MAX_SOURCE = 200_000
+_WEBGL = {"default": None, "on": True, "off": False}
+_WEBGL_SAID = {None: "follows the global setting", True: "on", False: "blocked"}
 
 
 def _back(scope: str, key: str, msg: str) -> RedirectResponse:
     return RedirectResponse(f"/ui/plugins/{quote(scope, safe='')}?{key}={quote(msg)}", status_code=303)
+
+
+def _set_webgl(raw: dict, scope: str, value: bool | None) -> None:
+    """domains.<scope>.webgl in the raw YAML; None removes it, along with the sections that leaves empty."""
+    domains = raw.get("domains")
+    if not isinstance(domains, dict):
+        domains = {}
+    site = domains.get(scope)
+    if not isinstance(site, dict):
+        site = {}
+    if value is not None:
+        site["webgl"] = value
+        domains[scope] = site
+        raw["domains"] = domains
+    elif "webgl" in site:
+        del site["webgl"]
+        if not site:
+            del domains[scope]
+        if not domains:
+            del raw["domains"]
 
 
 def _diff_lines(a: PluginRecord, b: PluginRecord) -> list[tuple[str, str]]:
@@ -90,6 +114,7 @@ def _bad_scope(request: Request, scope: str) -> Response:
 @router.get("/plugins")
 def plugins_index(request: Request) -> Response:
     store = request.app.state.store
+    cfg = request.app.state.config_file.get()
     by_scope: dict[str, list[PluginRecord]] = {}
     for p in store.list():
         by_scope.setdefault(p.scope, []).append(p)
@@ -105,6 +130,7 @@ def plugins_index(request: Request) -> Response:
                 "versions": len(recs),
                 "candidates": sum(1 for p in recs if p.status == "candidate"),
                 "newest": max((p.created for p in recs), default=None),
+                "webgl": scope != DEFAULT_SCOPE and webgl_enabled(cfg, scope),
             }
         )
     return render(request, "plugins.html", active="plugins", rows=rows)
@@ -126,6 +152,15 @@ def plugin_scope(request: Request, scope: str) -> Response:
         return _bad_scope(request, scope)
     recs = sorted(request.app.state.store.list(s), key=lambda p: p.version, reverse=True)
     active = next((p for p in recs if p.status == "active"), None)
+    cfg = request.app.state.config_file.get()
+    webgl = {}
+    if s != DEFAULT_SCOPE:
+        override = cfg.domains.get(s)
+        webgl = {
+            "site_webgl": override.webgl if override else None,
+            "global_webgl": cfg.solver.webgl,
+            "webgl_effective": webgl_enabled(cfg, s),
+        }
     return render(
         request,
         "plugin_scope.html",
@@ -133,7 +168,9 @@ def plugin_scope(request: Request, scope: str) -> Response:
         scope=s,
         recs=recs,
         can_rollback=active is not None and active.author != "builtin",
+        confirm_after=cfg.healer.auto_promote_after,
         versions=sorted(p.version for p in recs),
+        **webgl,
     )
 
 
@@ -176,6 +213,22 @@ def plugin_version(request: Request, scope: str, version: int) -> Response:
     except StoreError as e:
         return error_page(request, 404, str(e))
     return render(request, "plugin_version.html", active="plugins", scope=s, rec=rec)
+
+
+@router.post("/plugins/{scope}/webgl")
+def plugin_webgl(request: Request, scope: str, webgl: str = Form("")) -> Response:
+    s = _scope_or_none(scope)
+    if s is None:
+        return _bad_scope(request, scope)
+    if s == DEFAULT_SCOPE:
+        return _back(s, "err", f"{DEFAULT_SCOPE} is not a site; set WebGL for all sites on the Settings page")
+    if webgl not in _WEBGL:
+        return _back(s, "err", "WebGL must be default, on or off")
+    value = _WEBGL[webgl]
+    err = save_yaml(request.app.state.config_file.path, lambda raw: _set_webgl(raw, s, value))
+    if err:
+        return _back(s, "err", err)
+    return _back(s, "ok", f"WebGL for {s}: {_WEBGL_SAID[value]}")
 
 
 @router.post("/plugins/{scope}/promote")
@@ -298,6 +351,8 @@ def plugin_submit(
         rec = store.submit(s, source, author="human", notes=notes or None)
         if promote:
             store.promote(s, rec.version)
+        else:
+            store.supersede(s, rec.version)
     except GuardError as e:
         return _edit_page(
             request, s, source, url, notes, error="Guard rejected it", violations=e.violations, status_code=400

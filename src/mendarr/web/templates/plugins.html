@@ -32,7 +32,7 @@
       <tbody>
       {% for row in rows %}
       <tr>
-        <td class="cell-main"><a class="mono" href="/ui/plugins/{{ row.scope|urlencode }}">{{ row.scope }}</a></td>
+        <td class="cell-main nowrap"><span class="scope-cell"><a class="mono" href="/ui/plugins/{{ row.scope|urlencode }}">{{ row.scope }}</a>{% if row.webgl %}<span class="badge badge-on">WebGL on</span>{% endif %}</span></td>
         <td>{% if row.active %}<code>{{ row.active.ref }}</code>{% else %}<span class="muted">—</span>{% endif %}</td>
         <td class="num">{{ row.versions }}</td>
         <td class="num">{% if row.candidates %}{{ m.badge("candidate") }} {{ row.candidates }}{% else %}<span class="muted">0</span>{% endif %}</td>

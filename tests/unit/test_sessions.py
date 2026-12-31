@@ -30,12 +30,14 @@ class FakeBrowser:
 class FakePool:
     def __init__(self, count=2):
         self.browsers = {i: FakeBrowser() for i in range(1, count + 1)}
+        self.calls: list[tuple[int, bool]] = []
 
     @property
     def indexes(self):
         return list(self.browsers)
 
-    async def browser(self, slot):
+    async def browser(self, slot, webgl=False):
+        self.calls.append((slot, webgl))
         return self.browsers[slot]
 
 
@@ -116,3 +118,40 @@ async def test_reap_expired_cleans_idle_and_ttl():
     # idle now inactive for 105s >= 100s
     assert await m.reap_expired(default_idle_s=100) == 1
     assert idle.context.closed and m.ids() == []
+
+
+async def test_reap_skips_session_with_running_request():
+    clock = Clock()
+    m = SessionManager(FakePool(1), clock)
+    s = await m.get_or_create("busy", 5, None)  # a request takes it
+    clock.t = 400  # past the 5 min TTL while the request still runs
+    assert await m.reap_expired(default_idle_s=100) == 0
+    assert not s.context.closed and m.ids() == ["busy"]
+    m.release(s)
+    assert s.in_use == 0
+    assert await m.reap_expired(default_idle_s=100) == 1
+    assert s.context.closed and m.ids() == []
+
+
+async def test_create_with_webgl():
+    pool = FakePool(1)
+    s, _ = await SessionManager(pool).create("a", webgl=True)
+    assert s.webgl and pool.calls == [(1, True)]
+
+
+async def test_unused_session_is_rebuilt_for_webgl():
+    pool = FakePool(1)
+    m = SessionManager(pool)
+    first, _ = await m.create("a")
+    second = await m.get_or_create("a", None, None, webgl=True)
+    assert second.id == "a" and second.webgl
+    assert first.context.closed and second.context is not first.context
+    assert pool.calls == [(1, False), (1, True)]
+
+
+async def test_served_session_keeps_its_webgl_mode():
+    m = SessionManager(FakePool(1))
+    first = await m.get_or_create("a", None, None, webgl=True)
+    m.release(first)
+    again = await m.get_or_create("a", None, None, webgl=False)
+    assert again is first and again.webgl and not first.context.closed

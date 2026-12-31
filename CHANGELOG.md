@@ -5,6 +5,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.6.0] — 2026-12-31
+
+### Added
+- Plugin candidates of every scope (site plugins and `_default`) now promote themselves after `healer.auto_promote_after` passing replays (default 3), checked on recent real URLs at most every `healer.confirm_interval_s`; auto-rollback still returns to the previously active version. Settings: **Budgets** → Auto-promote / Auto-promote after / Confirm interval. The plugin page shows each candidate's confirmations (e.g. `2/3`). New notification event `auto_promoted` (sent without the Discord ping).
+- `solver.webgl` in `mendarr.yml` and **Allow WebGL** on the Settings page, plus `domains.<domain>.webgl` per site, turn Camoucat's WebGL back on (default off).
+- Each site's plugin page has a **Browser** card to set WebGL for that site (follow the global setting / on / blocked), and the Plugins list marks sites with WebGL on.
+- Browser backend updates run in the background: the Settings page's **Update** button answers at once, and the worker reports the step and download progress of a running update (also for startup downloads and auto-update), served to the dashboard at `/ui/settings/backends.json`.
+- Optional GPU for patchright: with `/dev/dri` passed into `mendarr-browser`, Chromium renders WebGL on the GPU (ANGLE/Vulkan), so sites whose Cloudflare check needs real WebGL can pass. `MENDARR_GPU` (`auto`/`on`/`off`) controls it, the Settings page's Solver card shows the GPU and renderer in use, and the README explains how to pass a GPU (Intel/AMD; NVIDIA untested).
+
+### Changed
+- One pending candidate per scope: a new `_default` proposal from a cross-heal is replayed against the pending one and replaces it only where the pending one fails; saving a candidate or promoting a version rejects older candidates of that scope ("superseded by vN"); on upgrade, piled-up candidates are reduced to the newest per scope (older ones rejected, still listed). A candidate that fails a confirmation replay is rejected. The `default_proposed` notification is retired (the setting is ignored).
+- The browser worker image is now based on Debian trixie (`python:3.12-slim-trixie`) with Mesa's GL/EGL/Vulkan drivers; without a GPU it behaves as before.
+
+### Fixed
+- Camoucat: a graphics shader cache written into the browser folder no longer fails its integrity check and forces a re-download.
+- Constrained Camoucat's generated screen size to the worker's `1366x768` Xvfb display (`Screen(max_width=1366, max_height=768)`), preventing Camoucat from centering the `1280x720` window onto a larger spoofed screen (e.g. `2560x1440` → offset `(640, 360)`) and clipping it off the bottom-right of the VNC live view.
+- Updated UI backend labels and status/error text from `camoufox` to `camoucat` across Settings, Manual Solve, Incidents, Traces, and Plugins while keeping the internal `camoufox` config/plugin/path ID for backwards compatibility.
+- The Settings page's backend **Update** button now follows the worker's `MENDARR_BACKEND_PRERELEASES` default for backends without a pre-release toggle, like **Check** already did, so Update no longer installs a stable build after Check reported a pre-release one.
+- FlareSolverr sessions are no longer closed by the background cleanup while a request is still running on them; a session past its TTL or idle limit is cleaned up once its request finishes.
+- Patchright Chromium updates without pre-releases stay on the Chromium major version the installed patchright driver was built for (a newer Chrome for Testing Stable major is skipped in favour of the pinned build), and the Browser backends card now shows that Chromium version instead of the patchright package version.
+- Chrome for Testing downloads are refused unless they come from Google's `chrome-for-testing-public` bucket, since Chrome for Testing publishes no checksums.
+- A fresh worker now downloads every missing browser backend at startup, not only the default one: the default first, then the others, with Camoucat last because it restarts the worker (anything still missing is fetched on the next start).
+- Cloudflare challenges that re-appeared after every click in a worker without a GPU: Camoucat now runs with WebGL blocked.
+- A solve no longer fails when the page navigates while its content is read.
+
 ## [1.5.2] — 2026-12-31
 
 ### Fixed

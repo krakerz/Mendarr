@@ -21,7 +21,7 @@
 <div class="card" style="margin-bottom: 24px;">
   <dl class="kv">
     <dt>Author</dt><dd><code>{{ rec.author }}</code></dd>
-    <dt>Backend</dt><dd><code>{{ rec.backend }}</code></dd>
+    <dt>Backend</dt><dd><code>{{ rec.backend|backend_label }}</code></dd>
     <dt>Created</dt><dd>{{ rec.created|ts }} <span class="muted">({{ rec.created|ago }})</span></dd>
     <dt>Parent</dt><dd>{% if rec.parent %}<a class="mono" href="/ui/plugins/{{ scope|urlencode }}/v{{ rec.parent }}">v{{ rec.parent }}</a>{% else %}<span class="muted">—</span>{% endif %}</dd>
     <dt>Success rate</dt><dd><span class="tnum">{{ rec.ok }} ok / {{ rec.fail }} fail</span> <span class="muted">({{ pct(rec.ok, rec.fail) }})</span></dd>

@@ -24,7 +24,7 @@
     {% if can_manual %}
     <form method="post" action="/ui/incidents/{{ inc.id }}/manual" style="display: inline-flex; gap: 6px; align-items: center;">{{ m.csrf_field() }}
       <select name="backend" aria-label="Manual solve backend" style="height: 30px;">
-        {% for b in manual_backends %}<option value="{{ b }}"{% if b == manual_default %} selected{% endif %}>{{ b }}{% if b == "camoufox" %} (Firefox){% elif b == "patchright" %} (Chromium){% endif %}</option>{% endfor %}
+        {% for b in manual_backends %}<option value="{{ b }}"{% if b == manual_default %} selected{% endif %}>{{ b|backend_label }}{% if b == "camoufox" %} (Firefox){% elif b == "patchright" %} (Chromium){% endif %}</option>{% endfor %}
       </select>
       <button class="btn btn-sm btn-primary">{{ m.icon("mouse-pointer-click") }} Solve manually</button></form>
     {% endif %}
@@ -49,7 +49,7 @@
     <dt>Reason</dt><dd>{{ inc.reason or "—" }}</dd>
     <dt>Now</dt><dd>{% if activity %}<span class="live-dot" aria-hidden="true"></span>{{ activity.description }} <span class="muted">({{ activity.elapsed_s }}s)</span>{% else %}<span class="muted">idle</span>{% endif %}</dd>
     <dt>Note</dt><dd>{{ inc.note or "—" }}</dd>
-    <dt>Backend</dt><dd>{% if backend.name %}<span class="badge mono">{{ backend.name }}</span>{% if backend.note %} <span class="muted">({{ backend.note }})</span>{% endif %}{% else %}<span class="muted">—</span>{% endif %}</dd>
+    <dt>Backend</dt><dd>{% if backend.name %}<span class="badge mono">{{ backend.name|backend_label }}</span>{% if backend.note %} <span class="muted">({{ backend.note }})</span>{% endif %}{% else %}<span class="muted">—</span>{% endif %}</dd>
     <dt>Plugin</dt><dd>{% if plugin_scope %}<a class="mono" href="/ui/plugins/{{ plugin_scope|urlencode }}">{{ inc.plugin }}</a>{% else %}<code>{{ inc.plugin }}</code>{% endif %}</dd>
   </dl>
 </div>
@@ -59,7 +59,7 @@
   {% for a in attempts %}
   <details class="round" data-attempt="{{ a.id }}"{% if a.prompt_ref or a.response_ref %} hx-get="/ui/incidents/{{ inc.id }}/attempts/{{ a.id }}/transcript" hx-trigger="toggle once" hx-target="find .transcript" hx-swap="innerHTML"{% endif %}>
     <summary>
-      <span>#{{ loop.revindex }} · tier {{ a.tier }}{% if a.backend %} · <span class="mono">{{ a.backend }}</span>{% endif %}{% if a.tier == 1 %} · window {{ a.heal_window + 1 }} round {{ a.round + 1 }} · {{ a.profile }} ({{ a.model }}){% endif %}</span>
+      <span>#{{ loop.revindex }} · tier {{ a.tier }}{% if a.backend %} · <span class="mono">{{ a.backend|backend_label }}</span>{% endif %}{% if a.tier == 1 %} · window {{ a.heal_window + 1 }} round {{ a.round + 1 }} · {{ a.profile }} ({{ a.model }}){% endif %}</span>
       <span class="muted" style="margin-left: 8px;">{{ "%.1f"|format(a.elapsed_s) }}s · {{ a.at|ago }}</span>
       {{ m.badge(a.result) }}
     </summary>

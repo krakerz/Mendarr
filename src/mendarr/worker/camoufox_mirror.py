@@ -21,6 +21,7 @@ import shutil
 import sys
 import tempfile
 import zipfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -157,11 +158,17 @@ def _interface(client: httpx.Client, release: dict) -> int:
 
 
 def install(
-    build: MirrorBuild, cache_root: Path, transport: httpx.BaseTransport | None = None, *, force_pin: bool = True
+    build: MirrorBuild,
+    cache_root: Path,
+    transport: httpx.BaseTransport | None = None,
+    *,
+    force_pin: bool = True,
+    report: Callable[[str, int, int], None] | None = None,
 ) -> Path:
     """Download, verify and unpack `build` so camoufox finds it under XDG_CACHE_HOME=`cache_root`; returns its dir.
 
-    `force_pin` records an explicit choice in config.json; leave it off for the build the camoufox package pairs with."""
+    `force_pin` records an explicit choice in config.json; leave it off for the build the camoufox package pairs with.
+    `report(phase, done_bytes, total_bytes)` follows the download and unpacking (total 0 = unknown)."""
     install_dir = Path(cache_root) / "camoucat"  # canonical INSTALL_DIR for camoucat 0.5.13 under clean XDG_CACHE_HOME
     version, tag = _split(build.version)
     folder = f"{version}-{tag}-{build.sha256[:8]}"  # multiversion.version_folder_name
@@ -176,12 +183,22 @@ def install(
             transport=transport, timeout=REQUEST_TIMEOUT, follow_redirects=True
         ) as client, client.stream("GET", build.asset_url) as resp:
             resp.raise_for_status()
+            length = resp.headers.get("content-length", "")
+            total = int(length) if length.isdigit() and "content-encoding" not in resp.headers else 0
+            done = 0
+            if report:
+                report("downloading", done, total)
             for chunk in resp.iter_bytes(1 << 20):
                 digest.update(chunk)
                 out.write(chunk)
+                done += len(chunk)
+                if report:
+                    report("downloading", done, total)
         if digest.hexdigest() != build.sha256.lower():
             raise MirrorError(f"sha256 mismatch for {build.asset_name}: expected {build.sha256}, got {digest.hexdigest()}")
         shutil.rmtree(extract, ignore_errors=True)
+        if report:
+            report("extracting", 0, 0)
         with zipfile.ZipFile(tmp) as zf:
             zf.extractall(extract)  # camoufox.pkgman.unzip
         for root, dirs, files in os.walk(extract):  # multiversion.install_versioned: chmod -R 755

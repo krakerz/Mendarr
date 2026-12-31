@@ -199,7 +199,7 @@ async def test_update_falls_back_to_mirror_install(tmp_path, monkeypatch):
             raise cm.MirrorError("404")
         return build_for(data)
 
-    def fake_install(build, root, transport=None):
+    def fake_install(build, root, transport=None, **kw):
         (root / "camoucat" / "browsers" / "official" / "158.0.1-beta.41").mkdir(parents=True)
         (root / "camoucat" / "config.json").write_text("{}")
 

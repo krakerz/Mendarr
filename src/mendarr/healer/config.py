@@ -87,7 +87,8 @@ class NotifyEvents(_Model):
     healed: bool = True
     manual: bool = True
     rollback: bool = True
-    default_proposed: bool = True
+    auto_promoted: bool = True
+    default_proposed: bool = True  # unused since 1.6.0; kept so older YAML still loads (extra="forbid")
     gave_up: bool = False
     agent_wanted: bool = True  # only fires with escalation.agent_tier on
     update_available: bool = False  # opt-in
@@ -112,6 +113,9 @@ class HealerTuning(_Model):
     give_up_after: Duration = 604800
     cross_replay_max: int = 5
     replay_timeout_s: Duration = 120
+    auto_promote: bool = True  # candidates promote themselves after enough passing replays
+    auto_promote_after: int = Field(3, ge=1)  # passing replays (confirmations) needed
+    confirm_interval_s: Duration = 21600  # each candidate is re-checked at most this often
 
 
 class LlmConfig(_Model):
@@ -132,6 +136,7 @@ class DomainOverride(_Model):
     llm_order: list[str] | None = None
     daily_rounds: int | None = None
     trace_keep: int | None = None
+    webgl: bool | None = None  # Camoucat WebGL for this site; None = solver.webgl
 
     @model_validator(mode="after")
     def _escalation_keys(self) -> "DomainOverride":
@@ -160,6 +165,7 @@ class SolverConfig(_Model):
     default_backend: Literal["camoufox", "patchright", "obscura"] | None = None  # None = MENDARR_DEFAULT_BACKEND
     locale: str | None = None  # browser language tag; None = the worker's MENDARR_LOCALE / exit country's language
     backend_order: list[Literal["camoufox", "patchright", "obscura"]] | None = None  # None = BACKENDS order
+    webgl: bool = False  # Camoucat WebGL; False blocks it (software WebGL makes Cloudflare loop)
 
     @field_validator("backend_order")
     @classmethod
@@ -252,6 +258,12 @@ def refresh_policy(settings: Settings, cfg: HealerConfig) -> tuple[float, float]
 def configured_locale(cfg: HealerConfig) -> str | None:
     """The Settings-page browser language for the worker; None = no override (worker's env / exit country)."""
     return cfg.solver.locale or None
+
+
+def webgl_enabled(cfg: HealerConfig, domain: str) -> bool:
+    """Camoucat WebGL for a registrable domain: domains.<d>.webgl, else solver.webgl (default blocked)."""
+    o = cfg.domains.get(domain)
+    return o.webgl if o is not None and o.webgl is not None else cfg.solver.webgl
 
 
 def backend_order(cfg: HealerConfig) -> tuple[str, ...]:

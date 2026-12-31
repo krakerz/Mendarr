@@ -18,17 +18,21 @@
   function esc(s) {
     return s.replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; });
   }
+  function label(id) {
+    return id === "camoufox" ? "camoucat" : id;
+  }
 
   function render() {
     pills.innerHTML = ids.map(function (id, i) {
+      var text = esc(label(id));
       return '<span class="order-pill" data-id="' + esc(id) + '">'
-        + '<span class="order-grip">' + icon("grip-vertical") + '</span><span class="order-pos">' + (i + 1) + '</span>' + esc(id)
-        + '<button type="button" class="order-btn" data-move="-1" title="Earlier" aria-label="Move ' + esc(id) + ' earlier"' + (i === 0 ? " disabled" : "") + ">" + icon("chevron-left") + "</button>"
-        + '<button type="button" class="order-btn" data-move="1" title="Later" aria-label="Move ' + esc(id) + ' later"' + (i === ids.length - 1 ? " disabled" : "") + ">" + icon("chevron-right") + "</button>"
-        + '<button type="button" class="order-btn" data-remove="1" title="Take out" aria-label="Take ' + esc(id) + ' out"' + (ids.length === 1 ? " disabled" : "") + ">" + icon("x") + "</button></span>";
+        + '<span class="order-grip">' + icon("grip-vertical") + '</span><span class="order-pos">' + (i + 1) + '</span>' + text
+        + '<button type="button" class="order-btn" data-move="-1" title="Earlier" aria-label="Move ' + text + ' earlier"' + (i === 0 ? " disabled" : "") + ">" + icon("chevron-left") + "</button>"
+        + '<button type="button" class="order-btn" data-move="1" title="Later" aria-label="Move ' + text + ' later"' + (i === ids.length - 1 ? " disabled" : "") + ">" + icon("chevron-right") + "</button>"
+        + '<button type="button" class="order-btn" data-remove="1" title="Take out" aria-label="Take ' + text + ' out"' + (ids.length === 1 ? " disabled" : "") + ">" + icon("x") + "</button></span>";
     }).join("");
     spare.innerHTML = all.filter(function (id) { return ids.indexOf(id) < 0; }).map(function (id) {
-      return '<button type="button" class="order-add" data-add="' + esc(id) + '">' + icon("plus") + esc(id) + "</button>";
+      return '<button type="button" class="order-add" data-add="' + esc(id) + '">' + icon("plus") + esc(label(id)) + "</button>";
     }).join("");
     for (var n = 1; n <= max; n++) {
       var input = form.querySelector('input[name="order_' + n + '"]');

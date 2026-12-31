@@ -1,5 +1,7 @@
 """Page state helpers shared by the executor and the browser cookie check."""
 
+import asyncio
+import contextlib
 from typing import Any
 
 from mendarr.rpc import Cookie, ProxySpec, Snapshot
@@ -69,12 +71,29 @@ def pw_proxy(proxy: ProxySpec | None) -> dict | None:
     return {k: v for k, v in d.items() if v is not None}
 
 
+CONTENT_TRIES = 3
+
+
+# Firefox refuses content() mid-navigation; the caller's asyncio.timeout bounds the retries.
+async def _content(page: Any) -> str:
+    for attempt in range(1, CONTENT_TRIES):
+        try:
+            return await page.content()
+        except Exception as e:
+            if "page is navigating" not in str(e):
+                raise
+        with contextlib.suppress(Exception):
+            await page.wait_for_load_state("domcontentloaded", timeout=1000)
+        await asyncio.sleep(0.25)
+    return await page.content()  # last try: any error propagates
+
+
 async def snapshot(page: Any, context: Any, tracker: MainResponseTracker) -> Snapshot:
     return Snapshot(
         url=page.url,
         status=tracker.status(),
         headers=await tracker.headers(),
         title=await page.title(),
-        html=await page.content(),
+        html=await _content(page),
         cookies=[pw_to_cookie(c) for c in await context.cookies([page.url])],
     )
