@@ -51,7 +51,7 @@
         <td class="cell-main"><a class="mono" href="/ui/plugins/{{ scope|urlencode }}/v{{ r.version }}">v{{ r.version }}</a></td>
         <td>{{ m.badge(r.status) }}</td>
         <td><code>{{ r.author }}</code></td>
-        <td><code>{{ r.backend }}</code></td>
+        <td><code>{{ r.backend|backend_label }}</code></td>
         <td class="nowrap">{{ r.created|ts }}</td>
         <td><span class="tnum">{{ pct(r.ok, r.fail) }}</span> <span class="muted">({{ r.ok }}/{{ r.fail }})</span></td>
         <td>{{ ("v" ~ r.parent) if r.parent else "<span class='muted'>—</span>"|safe }}</td>

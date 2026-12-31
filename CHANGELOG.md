@@ -5,6 +5,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.5.3] — 2026-12-31
+
+### Fixed
+- Constrained Camoucat's generated screen size to the worker's `1366x768` Xvfb display (`Screen(max_width=1366, max_height=768)`), preventing Camoucat from centering the `1280x720` window onto a larger spoofed screen (e.g. `2560x1440` → offset `(640, 360)`) and clipping it off the bottom-right of the VNC live view.
+- Updated UI backend labels and status/error text from `camoufox` to `camoucat` across Settings, Manual Solve, Incidents, Traces, and Plugins while keeping the internal `camoufox` config/plugin/path ID for backwards compatibility.
+
 ## [1.5.2] — 2026-12-31
 
 ### Fixed

@@ -138,6 +138,7 @@ async def test_camoufox_direct_launch(monkeypatch):
     await cf.launch(1, settings=settings)
     assert "proxy" not in seen[0] and "firefox_user_prefs" not in seen[0]
     assert seen[0]["geoip"] is settings.geoip
+    assert seen[0]["screen"].max_width == 1366 and seen[0]["screen"].max_height == 768
 
 
 def fake_playwright(launch_kw):

@@ -639,7 +639,7 @@ class BackendUpdater:
                 self._info["camoufox"]["via"] = ""
             code, out = await self._run(["mendarr-worker", "smoke"], env=env, timeout=180)
             if code != 0 or "Firefox" not in _tail(out):
-                raise RuntimeError(f"the new Camoufox build failed its test launch: {_tail(out)}")
+                raise RuntimeError(f"the new Camoucat build failed its test launch: {_tail(out)}")
             await asyncio.to_thread(
                 integrity.write_manifest, staging, stamp, ignore_prefixes=CAMOUFOX_CACHE_PREFIXES
             )

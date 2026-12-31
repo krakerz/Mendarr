@@ -207,8 +207,8 @@
       <label>Default backend</label>
       <div>
         <select name="default_backend">
-          <option value=""{% if not solver.default_backend %} selected{% endif %}>use environment ({{ solver.env_backend }})</option>
-          {% for b in solver.backends %}<option value="{{ b }}"{% if solver.default_backend == b %} selected{% endif %}>{{ b }}</option>{% endfor %}
+          <option value=""{% if not solver.default_backend %} selected{% endif %}>use environment ({{ solver.env_backend|backend_label }})</option>
+          {% for b in solver.backends %}<option value="{{ b }}"{% if solver.default_backend == b %} selected{% endif %}>{{ b|backend_label }}</option>{% endfor %}
         </select>
         <div class="hint">Browser engine for automated solves whose plugin sets no backend of its own (a plugin's own backend always wins)</div>
       </div>
@@ -289,7 +289,7 @@
             <button class="btn btn-sm">{{ m.icon("refresh-cw") }} Check now</button>
           </form>
         </div>
-        <div class="muted" style="font-size: 0.8125rem;">Manages modular browser backends (<code>obscura</code>, <code>camoufox</code>, <code>patchright</code>) stored under <code>/data/backends</code> on the worker, plus optional user-mounted <code>/data/backends/&lt;name&gt;/custom/</code> builds. Auto update is set on the worker (MENDARR_BACKEND_AUTO_UPDATE){% if bv and bv.auto_update and bv.interval_s %}, every {{ (bv.interval_s / 3600)|round(1) }}h{% endif %}.</div>
+        <div class="muted" style="font-size: 0.8125rem;">Manages modular browser backends (<code>obscura</code>, <code>camoucat</code>, <code>patchright</code>) stored under <code>/data/backends</code> on the worker, plus optional user-mounted <code>/data/backends/&lt;name&gt;/custom/</code> builds. Auto update is set on the worker (MENDARR_BACKEND_AUTO_UPDATE){% if bv and bv.auto_update and bv.interval_s %}, every {{ (bv.interval_s / 3600)|round(1) }}h{% endif %}.</div>
       </div>
     </div>
     <form method="post" action="/ui/settings/backends/prereleases" class="form-grid" style="margin-bottom: 12px;">
@@ -297,7 +297,7 @@
       <label>Pre-releases</label>
       <div class="checks">
         {% for name in ["obscura", "camoufox", "patchright"] %}
-        <label><input type="checkbox" name="prerelease_{{ name }}"{% if backend_prereleases.get(name) %} checked{% endif %}> {{ name }}</label>
+        <label><input type="checkbox" name="prerelease_{{ name }}"{% if backend_prereleases.get(name) %} checked{% endif %}> {{ name|backend_label }}</label>
         {% endfor %}
         <button class="btn btn-sm">{{ m.icon("save") }} Save</button>
       </div>
@@ -309,7 +309,7 @@
       <tbody>
         {% for b in bv.backends %}
         <tr>
-          <td class="cell-main">{{ b.name }}</td>
+          <td class="cell-main">{{ b.name|backend_label }}</td>
           <td>{{ b.component or "-" }}</td>
           <td>{{ b.installed or "unknown" }}<span class="cell-sub">{% if b.source == "missing" %}not installed{% elif b.source == "custom" %}custom{% elif b.source == "updated" %}updated{% else %}built-in{% endif %}</span></td>
           <td>{{ b.latest or "-" }}{% if b.latest and b.latest_via == "mirror" %}<span class="cell-sub" title="jo-inc/camofox-browser">via mirror</span>{% endif %}</td>
@@ -342,7 +342,7 @@
         <tr>
           <td colspan="7">
             <div class="row" style="justify-content: space-between;">
-              <span class="muted" style="font-size: 0.8125rem;">The worker restarts to load the new {{ b.name }} build; it waits until no session or manual solve is open.</span>
+              <span class="muted" style="font-size: 0.8125rem;">The worker restarts to load the new {{ b.name|backend_label }} build; it waits until no session or manual solve is open.</span>
               <form method="post" action="/ui/settings/backends/restart" onsubmit="return confirm('Restart the worker now? Open sessions and manual solves are closed.')">
                 {{ m.csrf_field() }}
                 <button class="btn btn-sm btn-danger">{{ m.icon("refresh-cw") }} Restart now (closes open sessions)</button>
@@ -356,7 +356,7 @@
     </table>
     </div>
     {% for b in bv.backends if b.note %}
-    <p class="table-note">{{ b.name }}: {{ b.note }}</p>
+    <p class="table-note">{{ b.name|backend_label }}: {{ b.note }}</p>
     {% endfor %}
     {% endif %}
   </section>

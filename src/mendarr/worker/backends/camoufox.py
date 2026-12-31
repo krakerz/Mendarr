@@ -44,6 +44,7 @@ async def launch(
     locale: str | None = None,
 ) -> LaunchedBrowser:
     from camoucat.async_api import AsyncCamoucat
+    from camoucat.fingerprints import Screen
 
     upstream = settings.upstream
     geoip: bool | str = settings.geoip
@@ -69,8 +70,9 @@ async def launch(
             headless=False,
             humanize=True,
             geoip=geoip,
+            screen=Screen(max_width=1366, max_height=768),
             window=(1280, 720),
-            env={**os.environ, "DISPLAY": f":{display}"},  # Camoufox replaces the env when given one
+            env={**os.environ, "DISPLAY": f":{display}"},  # Camoucat replaces the env when given one
             **extra,
         )
         browser = await cm.__aenter__()
