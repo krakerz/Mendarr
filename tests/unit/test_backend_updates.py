@@ -2,6 +2,7 @@ import hashlib
 import io
 import json
 import tarfile
+import zipfile
 from pathlib import Path
 
 import httpx
@@ -156,31 +157,32 @@ async def test_camoufox_update_pending_restart(tmp_path):
 
     async def run(cmd, *, env, timeout):
         calls.append((cmd[0], env["XDG_CACHE_HOME"]))
-        if cmd[0] == "camoufox":
-            (Path(env["XDG_CACHE_HOME"]) / "camoufox" / "browsers" / "official" / "150.0-beta.1").mkdir(parents=True)
-            (Path(env["XDG_CACHE_HOME"]) / "camoufox" / "config.json").write_text("{}")
+        if cmd[0] == "camoucat":
+            (Path(env["XDG_CACHE_HOME"]) / "camoucat" / "browsers" / "official" / "159.0-beta.54").mkdir(parents=True)
+            (Path(env["XDG_CACHE_HOME"]) / "camoucat" / "config.json").write_text("{}")
             return 0, "done"
-        return 0, "Mozilla/5.0 Firefox/150.0"
+        return 0, "Mozilla/5.0 Firefox/159.0"
 
-    up, _, restarts = make(tmp_path, run=run)
+    up, _, restarts = make(tmp_path, run=run, camoucat_releases_url="", camoufox_mirror_url="")
     st = await up.update("camoufox")
     assert st.state == "pending_restart" and restarts == [1]
-    assert [c[0] for c in calls] == ["camoufox", "mendarr-worker"] and calls[0][1] == calls[1][1]
+    assert [c[0] for c in calls] == ["camoucat", "mendarr-worker"] and calls[0][1] == calls[1][1]
     assert camoufox_overlay(Settings(backends_dir=str(tmp_path))) is not None
     manifest = json.loads((tmp_path / "camoufox" / "current" / "MANIFEST.json").read_text())
-    assert sorted(manifest["files"]) == ["camoufox/config.json"]
+    assert sorted(manifest["files"]) == ["camoucat/config.json"]
     again = await up.update("camoufox")  # waits for the restart: no second download
     assert again.state == "pending_restart" and len(calls) == 2 and restarts == [1]
 
 
 async def test_camoufox_smoke_failure(tmp_path):
     async def run(cmd, *, env, timeout):
-        if cmd[0] == "camoufox":
-            (Path(env["XDG_CACHE_HOME"]) / "camoufox" / "browsers" / "official" / "150.0-beta.1").mkdir(parents=True)
+        if cmd[0] == "camoucat":
+            (Path(env["XDG_CACHE_HOME"]) / "camoucat" / "browsers" / "official" / "159.0-beta.54").mkdir(parents=True)
+            (Path(env["XDG_CACHE_HOME"]) / "camoucat" / "config.json").write_text("{}")
             return 0, "ok"
         return 1, "boom"
 
-    up, _, restarts = make(tmp_path, run=run)
+    up, _, restarts = make(tmp_path, run=run, camoucat_releases_url="", camoufox_mirror_url="")
     st = await up.update("camoufox")
     assert st.state == "failed" and "test launch" in st.error and restarts == []
     assert list((tmp_path / "camoufox").iterdir()) == []
@@ -204,19 +206,17 @@ def test_state_reports_auto_update_and_patchright(tmp_path):
     json.dumps(st.model_dump())
 
 
-async def test_camoufox_404_is_readable(tmp_path, monkeypatch):
-    import sys
-    import types
+async def test_camoufox_404_is_readable(tmp_path):
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404)
 
-    class CamoufoxUpdate:
-        def __init__(self):
-            raise RuntimeError("404 Client Error: Not Found for url: https://api.github.com/repos/x")
-
-    fake = types.ModuleType("camoufox.__main__")
-    fake.CamoufoxUpdate = CamoufoxUpdate
-    monkeypatch.setitem(sys.modules, "camoufox", types.ModuleType("camoufox"))
-    monkeypatch.setitem(sys.modules, "camoufox.__main__", fake)
-    up, _, _ = make(tmp_path)
+    up = BackendUpdater(
+        Settings(backends_dir=str(tmp_path)),
+        Pool(),
+        is_idle=lambda: True,
+        request_restart=lambda: None,
+        transport=httpx.MockTransport(handler),
+    )
 
     async def no_installed():
         pass
@@ -224,7 +224,7 @@ async def test_camoufox_404_is_readable(tmp_path, monkeypatch):
     up.refresh_installed = no_installed
     state = await up.check()
     cf = next(b for b in state.backends if b.name == "camoufox")
-    assert cf.state == "failed" and "GitHub releases are unavailable" in cf.error
+    assert cf.state == "failed" and "Camoucat releases unavailable" in cf.error
 
 
 async def test_obscura_prerelease_vs_stable_check(tmp_path):
@@ -294,7 +294,7 @@ async def test_patchright_modular_install_overlay_and_revert(tmp_path):
         chrome.chmod(0o755)
         return 0, "installed"
 
-    up, pool, _ = make(tmp_path, run=run)
+    up, pool, _ = make(tmp_path, run=run, chrome_for_testing_url="")
     st = await up.update("patchright")
     assert st.state == "idle" and st.source == "updated" and st.can_revert
     assert calls == [["patchright", "install", "chromium"]]
@@ -302,6 +302,88 @@ async def test_patchright_modular_install_overlay_and_revert(tmp_path):
     assert pool.retired == ["patchright"]
     rev = await up.revert("patchright")
     assert not (tmp_path / "patchright" / "current").exists() and rev.source != "updated"
+
+
+def _cft_zip(folder: str = "chrome-linux64") -> bytes:
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name in ("chrome", "chrome_sandbox", "chrome_crashpad_handler"):
+            info = zipfile.ZipInfo(f"{folder}/{name}")
+            info.external_attr = 0o100644 << 16
+            zf.writestr(info, b"#!/bin/sh\n")
+        zf.writestr(f"{folder}/lib.txt", b"data")
+    return buf.getvalue()
+
+
+async def test_patchright_cft_stable_and_beta(tmp_path, monkeypatch):
+    plat = backend_updates._cft_platform()
+    folder = f"chrome-{plat}"
+    payload = _cft_zip(folder)
+    cft_json = {
+        "channels": {
+            "Stable": {
+                "version": "136.0.7103.92",
+                "downloads": {"chrome": [{"platform": plat, "url": f"https://storage.googleapis.com/cft/{folder}-stable.zip"}]},
+            },
+            "Beta": {
+                "version": "137.0.7151.15",
+                "downloads": {"chrome": [{"platform": plat, "url": f"https://storage.googleapis.com/cft/{folder}-beta.zip"}]},
+            },
+        }
+    }
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if "last-known-good-versions" in str(req.url):
+            return httpx.Response(200, json=cft_json)
+        return httpx.Response(200, content=payload)
+
+    pool = Pool()
+    up = BackendUpdater(
+        Settings(backends_dir=str(tmp_path)),
+        pool,
+        is_idle=lambda: True,
+        request_restart=lambda: None,
+        transport=httpx.MockTransport(handler),
+    )
+    assert await up._latest_patchright(prerelease=False) == "136.0.7103.92"
+    assert await up._latest_patchright(prerelease=True) == "137.0.7151.15"
+    st = await up.update("patchright", prerelease=True)
+    assert st.state == "idle" and st.installed == "137.0.7151.15" and st.source == "updated"
+    exe = backend_updates.patchright_overlay(Settings(backends_dir=str(tmp_path)))
+    assert exe is not None and exe.name == "chrome" and (exe.stat().st_mode & 0o111)
+    assert pool.retired == ["patchright"]
+
+
+async def test_patchright_cft_failure_falls_back_to_cli(tmp_path):
+    calls = []
+
+    async def run(cmd, *, env, timeout):
+        calls.append(cmd)
+        chrome = Path(env["PLAYWRIGHT_BROWSERS_PATH"]) / "chromium-1234" / "chrome-linux64" / "chrome"
+        chrome.parent.mkdir(parents=True)
+        chrome.write_bytes(b"#!/bin/sh\n")
+        chrome.chmod(0o755)
+        return 0, "installed"
+
+    up = BackendUpdater(
+        Settings(backends_dir=str(tmp_path)),
+        Pool(),
+        is_idle=lambda: True,
+        request_restart=lambda: None,
+        transport=httpx.MockTransport(lambda req: httpx.Response(500)),
+        run=run,
+    )
+    st = await up.update("patchright")
+    assert st.state == "idle" and st.source == "updated"
+    assert calls == [["patchright", "install", "chromium"]]
+
+
+def test_camoufox_install_dir_accepts_camoucat_and_legacy(tmp_path):
+    s = Settings(backends_dir=str(tmp_path))
+    cf = tmp_path / "camoufox" / "custom"
+    (cf / "camoucat" / "browsers").mkdir(parents=True)
+    (cf / "camoucat" / "config.json").write_text("{}")
+    assert backend_updates.camoufox_custom(s) == cf
 
 
 def test_byob_custom_precedence_all_backends(tmp_path):

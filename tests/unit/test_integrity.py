@@ -77,6 +77,18 @@ def test_camoufox_overlay_verified_ok(tmp_path):
     assert camoufox_overlay(Settings(backends_dir=str(tmp_path))) is not None
 
 
+def test_camoucat_overlay_verified_ok(tmp_path):
+    root = tmp_path / "camoufox" / "versions" / "v2"
+    (root / "camoucat" / "browsers").mkdir(parents=True)
+    (root / "camoucat" / "config.json").write_text("{}")
+    exe = root / "camoucat" / "browsers" / "camoufox-bin"
+    exe.write_bytes(b"x")
+    exe.chmod(0o755)
+    integrity.write_manifest(root, "v2")
+    _switch(tmp_path / "camoufox" / "current", "v2")
+    assert camoufox_overlay(Settings(backends_dir=str(tmp_path))) is not None
+
+
 def test_camoufox_tampered_file_falls_back(tmp_path, caplog):
     root = fake_camoufox(tmp_path)
     (root / "camoufox" / "browsers" / "camoufox-bin").write_bytes(b"y")

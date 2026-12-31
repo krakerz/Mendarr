@@ -27,7 +27,7 @@ from pathlib import Path
 import httpx
 
 TAG_PREFIX = "camoufox-backup-"
-ASSET_RE = re.compile(r"^camoufox-(?P<version>.+)-lin\.(?P<arch>[a-z0-9_]+)\.zip$")
+ASSET_RE = re.compile(r"^(?:camoucat|camoufox)-(?P<version>.+)-lin\.(?P<arch>[a-z0-9_]+)\.zip$")
 ARCHES = {"x86_64": "x86_64", "amd64": "x86_64", "aarch64": "arm64", "arm64": "arm64"}
 REPO_NAME = "official"  # the folder camoufox's own `fetch` uses, so its default-repo lookups stay valid
 REQUEST_TIMEOUT = httpx.Timeout(30.0, read=120.0)
@@ -96,7 +96,7 @@ def latest(
         candidates = [
             rel
             for rel in (raw if isinstance(raw, list) else [])
-            if not rel.get("draft") and str(rel.get("tag_name") or "").startswith(TAG_PREFIX)
+            if not rel.get("draft")
         ]
 
         def pick(rels: list[dict]) -> tuple[tuple, MirrorBuild, dict] | None:
@@ -155,7 +155,7 @@ def install(
     """Download, verify and unpack `build` so camoufox finds it under XDG_CACHE_HOME=`cache_root`; returns its dir.
 
     `force_pin` records an explicit choice in config.json; leave it off for the build the camoufox package pairs with."""
-    install_dir = Path(cache_root) / "camoufox"  # camoufox.pkgman.INSTALL_DIR
+    install_dir = Path(cache_root) / "camoucat"  # canonical INSTALL_DIR for camoucat 0.5.13 under clean XDG_CACHE_HOME
     version, tag = _split(build.version)
     folder = f"{version}-{tag}-{build.sha256[:8]}"  # multiversion.version_folder_name
     dest = install_dir / "browsers" / REPO_NAME / folder
@@ -218,16 +218,19 @@ def install(
 
 
 def pinned_version() -> str:
-    """The build the installed camoufox package pairs with (its browser-pin.json), read without importing camoufox."""
-    spec = importlib.util.find_spec("camoufox")
-    if spec is None or not spec.submodule_search_locations:
-        raise MirrorError("the camoufox package is not installed")
-    pin_file = Path(next(iter(spec.submodule_search_locations))) / "browser-pin.json"
-    try:
-        pin = json.loads(pin_file.read_text())
-        return f"{pin['version']}-{pin['build']}"
-    except (OSError, ValueError, KeyError) as e:
-        raise MirrorError(f"no usable browser pin in {pin_file}") from e
+    """The build the installed camoucat/camoufox package pairs with (its browser-pin.json), read without importing."""
+    spec = None
+    for mod_name in ("camoucat_pin", "camoucat", "camoufox"):
+        spec = importlib.util.find_spec(mod_name)
+        if spec is not None and spec.submodule_search_locations:
+            pin_file = Path(next(iter(spec.submodule_search_locations))) / "browser-pin.json"
+            if pin_file.is_file():
+                try:
+                    pin = json.loads(pin_file.read_text())
+                    return f"{pin['version']}-{pin['build']}"
+                except (OSError, ValueError, KeyError) as e:
+                    raise MirrorError(f"no usable browser pin in {pin_file}") from e
+    raise MirrorError("no camoucat/camoufox browser pin found")
 
 
 def main(argv: list[str] | None = None) -> int:

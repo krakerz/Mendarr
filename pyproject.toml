@@ -1,6 +1,6 @@
 [project]
 name = "mendarr"
-version = "1.4.0"
+version = "1.5.0"
 description = "Self-healing, FlareSolverr-compatible Cloudflare solver"
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
@@ -19,11 +19,11 @@ dependencies = [
 
 [project.optional-dependencies]
 browser = [
-    "camoufox[geoip]",
+    "camoucat[geoip]",
     "curl_cffi",
     "httpx[socks]>=0.28.1",
     "patchright",
-    # obscura: binary from https://github.com/h4ckf0r0day/obscura (installed in Dockerfile)
+    # obscura: binary from https://github.com/h4ckf0r0day/obscura (downloaded at runtime)
 ]
 
 [project.scripts]

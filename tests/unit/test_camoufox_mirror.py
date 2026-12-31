@@ -47,17 +47,41 @@ def x86(monkeypatch):
     monkeypatch.setattr(cm.platform, "machine", lambda: "x86_64")
 
 
+CAMOUCAT_API = "https://api.github.com/repos/daijro/camoucat/releases"
+
+
+def camoucat_asset(version, arch="x86_64", digest="sha256:" + "d" * 64):
+    name = f"camoucat-{version}-lin.{arch}.zip"
+    a = {"name": name, "browser_download_url": f"https://github.com/dl/{name}", "created_at": "2026-12-01T00:00:00Z"}
+    if digest:
+        a["digest"] = digest
+    return a
+
+
 def test_latest_picks_newest_and_arch():
     data = [
         rel("156.0.1-beta.36", "camoufox-backup-2"),
         rel("158.0.1-beta.41", "camoufox-backup-3", digest="sha256:" + "c" * 64),
         rel("152.0.4-beta.30", "camoufox-backup-1"),
-        rel("999.0.0-beta.1", "v1.19.0"),  # not a backup release
+        {"tag_name": "font-bundle-v2", "name": "Fonts", "assets": [{"name": "fonts.zip", "browser_download_url": "https://github.com/dl/fonts.zip"}]},
         rel("158.0.1-beta.9", "camoufox-backup-4"),
     ]
     b = cm.latest(API, releases_transport(data))
     assert b.version == "158.0.1-beta.41" and b.sha256 == "c" * 64
     assert b.asset_name == "camoufox-158.0.1-beta.41-lin.x86_64.zip"
+
+
+def test_latest_camoucat_official_and_skips_font_bundle():
+    data = [
+        {"tag_name": "font-bundle-v2", "name": "Font bundle", "prerelease": False, "draft": False, "assets": [{"name": "fonts.zip", "browser_download_url": "https://github.com/dl/fonts.zip"}]},
+        {"tag_name": "v159.0-beta.54", "name": "Camoucat v159.0-beta.54", "prerelease": True, "draft": False, "assets": [camoucat_asset("159.0-beta.54", "arm64", "sha256:" + "e" * 64), camoucat_asset("159.0-beta.54")]},
+        {"tag_name": "v158.0", "name": "Camoucat v158.0", "prerelease": False, "draft": False, "assets": [camoucat_asset("158.0", digest="sha256:" + "f" * 64)]},
+    ]
+    stable = cm.latest(CAMOUCAT_API, releases_transport(data), prerelease=False)
+    assert stable.version == "158.0" and stable.sha256 == "f" * 64
+    assert stable.asset_name == "camoucat-158.0-lin.x86_64.zip"
+    pre = cm.latest(CAMOUCAT_API, releases_transport(data), prerelease=True)
+    assert pre.version == "159.0-beta.54" and pre.sha256 == "d" * 64
 
 
 def test_latest_arm64(monkeypatch):
@@ -71,9 +95,10 @@ def test_latest_refuses_missing_digest():
         cm.latest(API, releases_transport([rel("158.0.1-beta.41", digest=None)]))
 
 
-def test_latest_without_backup_release():
+def test_latest_without_matching_asset():
+    non_browser = {"tag_name": "font-bundle-v2", "name": "Fonts", "assets": [{"name": "fonts.zip", "browser_download_url": "https://github.com/dl/fonts.zip"}]}
     with pytest.raises(cm.MirrorError):
-        cm.latest(API, releases_transport([rel("1.0.0-beta.1", "v1.19.0")]))
+        cm.latest(API, releases_transport([non_browser]))
 
 
 def build_for(data):
@@ -96,21 +121,21 @@ def test_install_layout(tmp_path):
     data = zip_bytes()
     dest = cm.install(build_for(data), tmp_path, httpx.MockTransport(lambda req: httpx.Response(200, content=data)))
     sha8 = hashlib.sha256(data).hexdigest()[:8]
-    assert dest == tmp_path / "camoufox" / "browsers" / "official" / f"158.0.1-beta.41-{sha8}"
+    assert dest == tmp_path / "camoucat" / "browsers" / "official" / f"158.0.1-beta.41-{sha8}"
     assert (dest / "camoufox-bin").stat().st_mode & 0o111
     meta = json.loads((dest / "version.json").read_text())
     assert (meta["version"], meta["build"], meta["prerelease"]) == ("158.0.1", "beta.41", True)
-    cfg = json.loads((tmp_path / "camoufox" / "config.json").read_text())
+    cfg = json.loads((tmp_path / "camoucat" / "config.json").read_text())
     assert cfg["active_version"] == f"browsers/official/158.0.1-beta.41-{sha8}" and cfg["pinned"] == "158.0.1-beta.41"
-    assert [p.name for p in tmp_path.iterdir()] == ["camoufox"]  # no temp zip left behind
+    assert [p.name for p in tmp_path.iterdir()] == ["camoucat"]  # no temp zip left behind
 
 
 def test_install_camoufox_sees_version(tmp_path):
-    pytest.importorskip("camoufox.pkgman")
+    pytest.importorskip("camoucat.pkgman")
     data = zip_bytes()
     cm.install(build_for(data), tmp_path, httpx.MockTransport(lambda req: httpx.Response(200, content=data)))
     out = subprocess.run(
-        [sys.executable, "-c", "from camoufox.pkgman import installed_verstr; print(installed_verstr())"],
+        [sys.executable, "-c", "from camoucat.pkgman import installed_verstr; print(installed_verstr())"],
         env={**os.environ, "XDG_CACHE_HOME": str(tmp_path)},
         capture_output=True,
         text=True,
@@ -118,17 +143,7 @@ def test_install_camoufox_sees_version(tmp_path):
     assert out.stdout.strip().endswith("158.0.1-beta.41"), out.stderr
 
 
-def updater(tmp_path, monkeypatch, official_ok=False, run=None, **kw):
-    def fake_update():
-        if not official_ok:
-            raise RuntimeError("404 Client Error")
-        return types.SimpleNamespace(verstr="150.0-beta.1")
-
-    mod = types.ModuleType("camoufox.__main__")
-    mod.CamoufoxUpdate = fake_update
-    monkeypatch.setitem(sys.modules, "camoufox", types.ModuleType("camoufox"))
-    monkeypatch.setitem(sys.modules, "camoufox.__main__", mod)
-
+def updater(tmp_path, *, transport=None, run=None, **kw):
     class Pool:
         def retire(self, backend):
             pass
@@ -138,26 +153,36 @@ def updater(tmp_path, monkeypatch, official_ok=False, run=None, **kw):
         Pool(),
         is_idle=lambda: True,
         request_restart=lambda: None,
-        transport=releases_transport([rel("158.0.1-beta.41")]),
+        transport=transport or releases_transport([rel("158.0.1-beta.41")]),
         run=run or (lambda *a, **k: None),
     )
 
 
-async def test_check_falls_back_to_mirror(tmp_path, monkeypatch):
-    up = updater(tmp_path, monkeypatch)
+async def test_check_falls_back_to_mirror(tmp_path):
+    def handler(req: httpx.Request) -> httpx.Response:
+        if "daijro/camoucat" in str(req.url):
+            return httpx.Response(404)
+        return httpx.Response(200, json=[rel("158.0.1-beta.41")])
+
+    up = updater(tmp_path, transport=httpx.MockTransport(handler))
     assert await up._latest_camoufox() == "158.0.1-beta.41"
     assert up._status("camoufox").latest_via == "mirror"
 
 
-async def test_check_official_has_no_via(tmp_path, monkeypatch):
-    up = updater(tmp_path, monkeypatch, official_ok=True)
-    assert await up._latest_camoufox() == "150.0-beta.1"
+async def test_check_official_has_no_via(tmp_path):
+    def handler(req: httpx.Request) -> httpx.Response:
+        if "daijro/camoucat" in str(req.url):
+            return httpx.Response(200, json=[{"tag_name": "v159.0-beta.54", "name": "Camoucat v159.0-beta.54", "prerelease": True, "assets": [camoucat_asset("159.0-beta.54")]}])
+        return httpx.Response(500)
+
+    up = updater(tmp_path, transport=httpx.MockTransport(handler))
+    assert await up._latest_camoufox() == "159.0-beta.54"
     assert up._status("camoufox").latest_via == ""
 
 
-async def test_check_without_mirror_keeps_message(tmp_path, monkeypatch):
-    up = updater(tmp_path, monkeypatch, camoufox_mirror_url="")
-    with pytest.raises(RuntimeError, match="maintainer accounts suspended"):
+async def test_check_without_sources_raises_clear_error(tmp_path):
+    up = updater(tmp_path, camoucat_releases_url="", camoufox_mirror_url="")
+    with pytest.raises(RuntimeError, match="Camoucat releases unavailable"):
         await up._latest_camoufox()
 
 
@@ -167,17 +192,22 @@ async def test_update_falls_back_to_mirror_install(tmp_path, monkeypatch):
 
     async def run(cmd, *, env, timeout):
         seen.append(cmd[0])
-        return (1, "404") if cmd[0] == "camoufox" else (0, "Mozilla Firefox/158")
+        return 0, "Mozilla Firefox/158"
+
+    def fake_latest(url, transport=None, prerelease=False):
+        if "daijro/camoucat" in url:
+            raise cm.MirrorError("404")
+        return build_for(data)
 
     def fake_install(build, root, transport=None):
-        (root / "camoufox" / "browsers" / "official" / "158.0.1-beta.41").mkdir(parents=True)
-        (root / "camoufox" / "config.json").write_text("{}")
+        (root / "camoucat" / "browsers" / "official" / "158.0.1-beta.41").mkdir(parents=True)
+        (root / "camoucat" / "config.json").write_text("{}")
 
-    up = updater(tmp_path, monkeypatch, run=run)
-    monkeypatch.setattr(cm, "latest", lambda url, transport=None, prerelease=False: build_for(data))
+    up = updater(tmp_path, run=run)
+    monkeypatch.setattr(cm, "latest", fake_latest)
     monkeypatch.setattr(cm, "install", fake_install)
     st = await up.update("camoufox")
-    assert st.state == "pending_restart" and st.latest_via == "mirror" and seen == ["camoufox", "mendarr-worker"]
+    assert st.state == "pending_restart" and st.latest_via == "mirror" and seen == ["mendarr-worker"]
 
 
 def test_latest_exact_version():
@@ -191,10 +221,21 @@ def test_install_without_force_pin_leaves_choice_unset(tmp_path):
     data = zip_bytes()
     transport = httpx.MockTransport(lambda req: httpx.Response(200, content=data))
     cm.install(build_for(data), tmp_path, transport, force_pin=False)
-    assert set(json.loads((tmp_path / "camoufox" / "config.json").read_text())) == {"active_version"}
+    assert set(json.loads((tmp_path / "camoucat" / "config.json").read_text())) == {"active_version"}
 
 
-def test_pinned_version_reads_pin_file(tmp_path, monkeypatch):
+def test_pinned_version_reads_camoucat_pin_first(tmp_path, monkeypatch):
+    pkg = tmp_path / "pkgs" / "camoucat_pin"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("raise RuntimeError('must not be imported')")
+    pin = {"tag": "v159.0-beta.54", "version": "159.0", "build": "beta.54"}
+    (pkg / "browser-pin.json").write_text(json.dumps(pin))
+    monkeypatch.syspath_prepend(str(tmp_path / "pkgs"))
+    monkeypatch.delitem(sys.modules, "camoucat_pin", raising=False)
+    assert cm.pinned_version() == "159.0-beta.54"
+
+
+def test_pinned_version_falls_back_to_camoufox(tmp_path, monkeypatch):
     pkg = tmp_path / "pkgs" / "camoufox"
     pkg.mkdir(parents=True)
     (pkg / "__init__.py").write_text("raise RuntimeError('must not be imported')")
@@ -202,26 +243,25 @@ def test_pinned_version_reads_pin_file(tmp_path, monkeypatch):
     (pkg / "browser-pin.json").write_text(json.dumps(pin))
     monkeypatch.syspath_prepend(str(tmp_path / "pkgs"))
     monkeypatch.delitem(sys.modules, "camoufox", raising=False)
+    orig_find = cm.importlib.util.find_spec
+    monkeypatch.setattr(cm.importlib.util, "find_spec", lambda name: None if name in ("camoucat_pin", "camoucat") else orig_find(name))
     assert cm.pinned_version() == "156.0.1-beta.36"
 
 
-async def test_camoufox_fetch_exit_0_without_a_build_falls_back_to_mirror(tmp_path, monkeypatch):
-    # camoufox fetch prints the 404 and still exits 0: the empty staging dir must trigger the mirror
+async def test_update_falls_back_to_camoucat_fetch_when_urls_disabled(tmp_path):
     seen = []
 
     async def run(cmd, *, env, timeout):
         seen.append(cmd[0])
-        return (0, "not in official's releases") if cmd[0] == "camoufox" else (0, "Mozilla Firefox/158")
+        if cmd[0] == "camoucat":
+            (cm.Path(env["XDG_CACHE_HOME"]) / "camoucat" / "browsers" / "official" / "159.0-beta.54").mkdir(parents=True)
+            (cm.Path(env["XDG_CACHE_HOME"]) / "camoucat" / "config.json").write_text("{}")
+            return 0, "done"
+        return 0, "Mozilla Firefox/159"
 
-    def fake_install(build, root, transport=None):
-        (root / "camoufox" / "browsers" / "official" / "158.0.1-beta.41").mkdir(parents=True)
-        (root / "camoufox" / "config.json").write_text("{}")
-
-    up = updater(tmp_path, monkeypatch, run=run)
-    monkeypatch.setattr(cm, "latest", lambda url, transport=None, prerelease=False: object())
-    monkeypatch.setattr(cm, "install", fake_install)
+    up = updater(tmp_path, camoucat_releases_url="", camoufox_mirror_url="", run=run)
     st = await up.update("camoufox")
-    assert st.state == "pending_restart" and st.latest_via == "mirror" and seen == ["camoufox", "mendarr-worker"]
+    assert st.state == "pending_restart" and st.latest_via == "" and seen == ["camoucat", "mendarr-worker"]
 
 
 def test_main_with_explicit_url_does_not_import_config(monkeypatch):
