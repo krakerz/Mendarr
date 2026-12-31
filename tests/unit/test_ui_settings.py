@@ -386,8 +386,51 @@ def test_backends_restart_posts_force(ui_client, fake_worker):
     assert "err=" in r.headers["location"] and "pending" in r.headers["location"]
 
 
+def test_backends_prereleases_save_and_forward(ui_client, fake_worker):
+    r = _post(ui_client, "/ui/settings/backends/prereleases", prerelease_obscura="on", prerelease_patchright="on")
+    assert r.status_code == 303
+    assert _read(ui_client)["backends"] == {"prereleases": {"obscura": True, "patchright": True}}
+    page = ui_client.get("/ui/settings").text
+    assert 'name="prerelease_obscura" checked' in page
+    assert 'name="prerelease_patchright" checked' in page
+    assert 'name="prerelease_camoufox" checked' not in page
+
+    calls = _fake_backends(
+        fake_worker,
+        backends_check=_state(_backend(name="obscura", latest="v2")),
+        backend_update=_backend(name="obscura", installed="v2", latest="v2"),
+        backends=_state(_backend(name="obscura", installed="v2")),
+    )
+    assert _post(ui_client, "/ui/settings/backends/check").status_code == 303
+    assert ("backends_check", {"obscura": True, "patchright": True}) in calls
+    assert _post(ui_client, "/ui/settings/backends/obscura/update").status_code == 303
+    assert ("backend_update", "obscura", True) in calls
+    assert _post(ui_client, "/ui/settings/backends/camoufox/update").status_code == 303
+    assert ("backend_update", "camoufox", False) in calls
+
+    # unchecking all removes backends section cleanly
+    assert _post(ui_client, "/ui/settings/backends/prereleases").status_code == 303
+    assert "backends" not in _read(ui_client)
+
+
+def test_backends_missing_and_custom_render(ui_client, fake_worker):
+    _fake_backends(
+        fake_worker,
+        backends=_state(
+            _backend(name="obscura", source="missing", installed="", updatable=True),
+            _backend(name="camoufox", source="custom", installed="custom", updatable=False),
+            _backend(name="patchright", source="updated", installed="1.50", latest="1.50", updatable=True, can_revert=True),
+        ),
+    )
+    page = ui_client.get("/ui/settings").text
+    assert "not installed" in page and "Install" in page
+    assert "custom mount" in page
+    assert "Revert" in page
+
+
 def test_backends_routes_need_csrf(ui_client):
     assert ui_client.post("/ui/settings/backends/check", data={}, follow_redirects=False).status_code in (400, 403)
+    assert ui_client.post("/ui/settings/backends/prereleases", data={}, follow_redirects=False).status_code in (400, 403)
 
 
 def test_extra_body_json(ui_client):

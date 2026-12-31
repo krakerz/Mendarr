@@ -10,17 +10,19 @@ from collections.abc import Callable
 from contextlib import asynccontextmanager
 
 import uvicorn
-from fastapi import FastAPI, HTTPException, Request, WebSocket
+from fastapi import Body, FastAPI, HTTPException, Request, WebSocket
 from fastapi.responses import JSONResponse
 
 from mendarr import __version__, logsetup
 from mendarr.config import Settings
 from mendarr.proxy import ProxyConfigError
 from mendarr.rpc import (
+    BackendCheckRequest,
     BackendRestart,
     BackendRestartResult,
     BackendsState,
     BackendStatus,
+    BackendUpdateRequest,
     CheckRequest,
     CheckResult,
     EgressInfo,
@@ -36,7 +38,7 @@ from mendarr.rpc import (
     SolveResult,
     WorkerInfo,
 )
-from mendarr.worker.backend_updates import BackendUpdater, camoufox_overlay
+from mendarr.worker.backend_updates import BackendUpdater, camoufox_custom, camoufox_overlay
 from mendarr.worker.backends import BACKENDS, UpstreamUnreachable, camoufox, patchright, obscura
 from mendarr.worker.backends.camoufox import Launcher
 from mendarr.worker.check import CookieChecker
@@ -144,7 +146,9 @@ def create_app(
         watchdog.start()
         # before warm(): the Camoufox launch waits for the first lookup
         egress_task = asyncio.create_task(egress.run()) if settings.egress_check_url else None
-        warm = asyncio.create_task(pool.warm())
+        warm = (
+            asyncio.create_task(pool.warm()) if updater.is_installed(settings.default_backend) else None
+        )
         reaper = asyncio.create_task(reap_loop())
         updater.start()
         try:
@@ -155,7 +159,8 @@ def create_app(
             if restart_task is not None:
                 restart_task.cancel()
             await watchdog.stop()
-            warm.cancel()
+            if warm is not None:
+                warm.cancel()
             if egress_task is not None:
                 egress_task.cancel()
             await manual.close_all()
@@ -276,8 +281,8 @@ def create_app(
         return updater.state()
 
     @app.post("/backends/check")
-    async def backends_check() -> BackendsState:
-        return await updater.check()
+    async def backends_check(req: BackendCheckRequest | None = Body(default=None)) -> BackendsState:
+        return await updater.check(prereleases=req.prereleases if req else None)
 
     @app.post("/backends/restart")
     async def backends_restart(req: BackendRestart) -> BackendRestartResult:
@@ -299,9 +304,9 @@ def create_app(
         return BackendRestartResult(**state.model_dump(), closed=closed)
 
     @app.post("/backends/{name}/update")
-    async def backend_update(name: str) -> BackendStatus:
+    async def backend_update(name: str, req: BackendUpdateRequest | None = Body(default=None)) -> BackendStatus:
         try:
-            return await updater.update(name)
+            return await updater.update(name, prerelease=req.prerelease if req else None)
         except KeyError:
             raise HTTPException(404, f"backend {name!r} cannot be updated here") from None
 
@@ -370,10 +375,10 @@ def main() -> None:
         return
     s = Settings()
     uv_level = logsetup.configure(s.log_level)
-    overlay = camoufox_overlay(s)
+    overlay = camoufox_custom(s) or camoufox_overlay(s)
     if overlay is not None:  # before anything imports camoufox: its install dir is fixed at import
         os.environ["XDG_CACHE_HOME"] = str(overlay)
-        log.info("camoufox: using the updated browser in %s", overlay)
+        log.info("camoufox: using browser in %s", overlay)
     try:
         app = create_app(s)
     except ProxyConfigError as e:

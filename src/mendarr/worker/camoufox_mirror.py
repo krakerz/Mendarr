@@ -76,37 +76,60 @@ def _arch() -> str:
     return ARCHES[machine]
 
 
-def latest(url: str, transport: httpx.BaseTransport | None = None, version: str | None = None) -> MirrorBuild:
-    """The newest `camoufox-backup-*` release's Linux build for this machine's architecture (or exactly `version`)."""
+def latest(
+    url: str,
+    transport: httpx.BaseTransport | None = None,
+    version: str | None = None,
+    *,
+    prerelease: bool = False,
+) -> MirrorBuild:
+    """The newest `camoufox-backup-*` release's Linux build for this machine's architecture (or exactly `version`).
+
+    When `prerelease=False`, non-prerelease releases are preferred; if none exist for this architecture, falls back
+    to including prereleases so Camoufox never breaks when the mirror marks all backups as prerelease.
+    """
     arch = _arch()
     with httpx.Client(transport=transport, timeout=REQUEST_TIMEOUT, follow_redirects=True) as client:
         resp = client.get(url, params={"per_page": 100}, headers={"Accept": "application/vnd.github+json"})
         resp.raise_for_status()
-        releases = resp.json()
-        best: tuple[tuple, MirrorBuild, dict] | None = None
-        for rel in releases if isinstance(releases, list) else []:
-            if not str(rel.get("tag_name") or "").startswith(TAG_PREFIX):
-                continue
-            for asset in rel.get("assets") or []:
-                m = ASSET_RE.match(str(asset.get("name") or ""))
-                if not m or ARCHES.get(m.group("arch")) != arch:
-                    continue
-                found = _release_version(rel, asset["name"])
-                if not found or (version and found != version):
-                    continue
-                digest = str(asset.get("digest") or "")
-                if not digest.startswith("sha256:"):
-                    raise MirrorError(f"mirror asset {asset['name']} has no sha256 digest; refusing it")
-                build = MirrorBuild(
-                    version=found,
-                    asset_url=str(asset.get("browser_download_url") or ""),
-                    sha256=digest.split(":", 1)[1].lower(),
-                    asset_name=asset["name"],
-                    created_at=str(asset.get("created_at") or ""),
-                )
-                key = _version_key(found)
-                if best is None or key > best[0]:
-                    best = (key, build, rel)
+        raw = resp.json()
+        candidates = [
+            rel
+            for rel in (raw if isinstance(raw, list) else [])
+            if not rel.get("draft") and str(rel.get("tag_name") or "").startswith(TAG_PREFIX)
+        ]
+
+        def pick(rels: list[dict]) -> tuple[tuple, MirrorBuild, dict] | None:
+            found_best: tuple[tuple, MirrorBuild, dict] | None = None
+            for rel in rels:
+                for asset in rel.get("assets") or []:
+                    m = ASSET_RE.match(str(asset.get("name") or ""))
+                    if not m or ARCHES.get(m.group("arch")) != arch:
+                        continue
+                    found = _release_version(rel, asset["name"])
+                    if not found or (version and found != version):
+                        continue
+                    digest = str(asset.get("digest") or "")
+                    if not digest.startswith("sha256:"):
+                        raise MirrorError(f"mirror asset {asset['name']} has no sha256 digest; refusing it")
+                    build = MirrorBuild(
+                        version=found,
+                        asset_url=str(asset.get("browser_download_url") or ""),
+                        sha256=digest.split(":", 1)[1].lower(),
+                        asset_name=asset["name"],
+                        created_at=str(asset.get("created_at") or ""),
+                    )
+                    key = _version_key(found)
+                    if found_best is None or key > found_best[0]:
+                        found_best = (key, build, rel)
+            return found_best
+
+        if prerelease:
+            best = pick(candidates)
+        else:
+            best = pick([rel for rel in candidates if not rel.get("prerelease")])
+            if best is None:
+                best = pick(candidates)
         if best is None:
             raise MirrorError(f"no camoufox-backup release {version or ''} with a linux {arch} build at {url}")
         _, build, rel = best

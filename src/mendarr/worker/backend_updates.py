@@ -1,6 +1,6 @@
-"""Worker-side updates of the backend builds that carry a browser's user agent: the obscura binary and the
-Camoufox browser build. Updated builds live under `settings.backends_dir`; an empty or broken overlay means the
-versions baked into the image. Patchright's Chromium is pinned to the patchright package and not updatable here."""
+"""Worker-side management of browser backend builds (obscura, Camoufox, patchright Chromium).
+Managed builds live under `settings.backends_dir/<name>/versions/` with a `current` symlink; optional BYOB
+mounts live under `settings.backends_dir/<name>/custom/`."""
 
 import asyncio
 import contextlib
@@ -14,6 +14,7 @@ import tarfile
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
+from typing import Literal
 
 import httpx
 
@@ -30,7 +31,8 @@ OBSCURA_DOWNLOAD_PREFIX = "https://github.com/h4ckf0r0day/obscura/releases/downl
 OBSCURA_VERSION_FILE = Path("/usr/local/share/mendarr/obscura.version")  # written by the image build
 MAX_DOWNLOAD = 200 * 1024 * 1024
 AUTO_FIRST_DELAY_S = 600.0
-UPDATABLE = ("obscura", "camoufox")
+UPDATABLE = ("obscura", "camoufox", "patchright")
+Source = Literal["custom", "updated", "built-in", "missing"]
 
 Runner = Callable[..., Awaitable[tuple[int, str]]]
 
@@ -58,9 +60,73 @@ def _link_target(link: Path) -> Path | None:
     return target if target.is_dir() else None
 
 
-def camoufox_overlay(settings: Settings) -> Path | None:
-    """The updated Camoufox cache root (`<dir>/camoufox/current`, an XDG cache root), None = built-in.
+def obscura_custom(settings: Settings) -> Path | None:
+    """Custom BYOB obscura binary (`<dir>/obscura/custom/obscura`), if present and executable."""
+    if not settings.backends_dir:
+        return None
+    binary = Path(settings.backends_dir) / "obscura" / "custom" / "obscura"
+    return binary if binary.is_file() and os.access(binary, os.X_OK) else None
+
+
+def camoufox_custom(settings: Settings) -> Path | None:
+    """Custom BYOB Camoufox cache root (`<dir>/camoufox/custom`), if it has the multiversion layout."""
+    if not settings.backends_dir:
+        return None
+    root = Path(settings.backends_dir) / "camoufox" / "custom"
+    install = root / "camoufox"
+    if (install / "config.json").is_file() and (install / "browsers").is_dir():
+        return root
+    return None
+
+
+def patchright_executable(root: Path) -> Path | None:
+    """Executable chrome binary for a patchright root (either the binary itself or a Playwright browsers dir)."""
+    if root.is_file() and os.access(root, os.X_OK):
+        return root
+    if not root.is_dir():
+        return None
+    for candidate in sorted(root.glob("chromium-*/chrome-linux*/chrome"), reverse=True):
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def patchright_custom(settings: Settings) -> Path | None:
+    """Custom BYOB Chromium path (`<dir>/patchright/custom/chrome` or dir with `chromium-*/chrome-linux*/chrome`)."""
+    if not settings.backends_dir:
+        return None
+    custom = Path(settings.backends_dir) / "patchright" / "custom"
+    direct = custom / "chrome"
+    if direct.is_file() and os.access(direct, os.X_OK):
+        return direct
+    if custom.is_dir() and patchright_executable(custom) is not None:
+        return custom
+    return None
+
+
+def patchright_overlay(settings: Settings) -> Path | None:
+    """Executable path in the managed patchright Chromium build (`<dir>/patchright/current`), None if missing/bad.
     The build is verified against its manifest once per process (and per build)."""
+    if not settings.backends_dir:
+        return None
+    root = _link_target(Path(settings.backends_dir) / "patchright" / "current")
+    if root is None:
+        return None
+    key = str(root)
+    if key not in integrity._CHECKED:
+        bad = integrity.verify_manifest(root)
+        integrity._CHECKED[key] = bad is None
+        if bad is None:
+            integrity.FAILED.pop("patchright", None)
+        else:
+            integrity.fail("patchright", bad)
+    return patchright_executable(root) if integrity._CHECKED[key] else None
+
+
+def camoufox_overlay(settings: Settings) -> Path | None:
+    """The managed Camoufox cache root (`<dir>/camoufox/current`, an XDG cache root), None = missing/built-in.
+    The build is verified against its manifest once per process (and per build).
+    Callers check `camoufox_custom(settings) or camoufox_overlay(settings)`."""
     if not settings.backends_dir:
         return None
     root = _link_target(Path(settings.backends_dir) / "camoufox" / "current")
@@ -135,50 +201,92 @@ class BackendUpdater:
         self._camoufox_installed = ""
         self._asset: dict[str, str] = {}  # obscura: url / digest of the last check
         self._task: asyncio.Task | None = None
+        self._bootstrap_task: asyncio.Task | None = None
 
     # -- status ------------------------------------------------------------------------------------------
 
-    def _obscura_installed(self) -> tuple[str, bool]:
-        """(version in use, True when it's the updated one)."""
+    def _obscura_installed(self) -> tuple[str, Source]:
+        """(version in use, source)."""
+        if obscura_custom(self._settings) is not None:
+            return "custom", "custom"
         if self._base is not None and "obscura" not in integrity.FAILED:
             cur = _link_target(self._base / "obscura" / "current")
             if cur is not None and (cur / "obscura").is_file():
+                ver = ""
                 with contextlib.suppress(OSError):
-                    return (cur / "VERSION").read_text().strip(), True
+                    ver = (cur / "VERSION").read_text().strip()
+                return ver, "updated"
         with contextlib.suppress(OSError):
-            return OBSCURA_VERSION_FILE.read_text().strip(), False
-        return "", False
+            ver = OBSCURA_VERSION_FILE.read_text().strip()
+            if ver:
+                return ver, "built-in"
+        if shutil.which("obscura"):
+            return "built-in", "built-in"
+        return "", "missing"
+
+    def _camoufox_installed_status(self) -> tuple[str, Source]:
+        """(version in use, source)."""
+        if camoufox_custom(self._settings) is not None:
+            return self._camoufox_installed or "custom", "custom"
+        if camoufox_overlay(self._settings) is not None:
+            return self._camoufox_installed, "updated"
+        if self._camoufox_installed:
+            return self._camoufox_installed, "built-in"
+        return "", "missing"
+
+    def _patchright_installed(self) -> tuple[str, Source]:
+        """(version in use, source)."""
+        if patchright_custom(self._settings) is not None:
+            return "custom", "custom"
+        pkg_ver = ""
+        with contextlib.suppress(importlib.metadata.PackageNotFoundError):
+            pkg_ver = importlib.metadata.version("patchright")
+        if self._base is not None and patchright_overlay(self._settings) is not None:
+            cur = _link_target(self._base / "patchright" / "current")
+            ver = ""
+            if cur is not None:
+                with contextlib.suppress(OSError):
+                    ver = (cur / "VERSION").read_text().strip()
+            return ver or pkg_ver, "updated"
+        candidates: list[Path] = []
+        env_pw = os.environ.get("PLAYWRIGHT_BROWSERS_PATH")
+        managed_link = (self._base / "patchright" / "current") if self._base is not None else None
+        if env_pw:
+            p = Path(env_pw)
+            if managed_link is None or p != managed_link:
+                candidates.append(p)
+        candidates.append(Path.home() / ".cache" / "ms-playwright")
+        for c in candidates:
+            if c.is_dir() and patchright_executable(c) is not None:
+                return pkg_ver, "built-in"
+        return "", "missing"
+
+    def is_installed(self, name: str) -> bool:
+        return self._status(name).source != "missing"
 
     def _status(self, name: str) -> BackendStatus:
-        if name == "patchright":
-            ver = ""
-            with contextlib.suppress(importlib.metadata.PackageNotFoundError):
-                ver = importlib.metadata.version("patchright")
-            return BackendStatus(
-                name=name,
-                component="",
-                installed=ver,
-                note="Chromium is pinned to the patchright package; update by rebuilding the worker image",
-            )
         info = self._info[name]
         if name == "obscura":
-            installed, updated = self._obscura_installed()
+            installed, source = self._obscura_installed()
             component = "binary"
-        else:
-            installed, updated = self._camoufox_installed, camoufox_overlay(self._settings) is not None
+        elif name == "camoufox":
+            installed, source = self._camoufox_installed_status()
             component = "browser build"
+        else:
+            installed, source = self._patchright_installed()
+            component = "Chromium"
         return BackendStatus(
             name=name,
             component=component,
             installed=installed,
-            source="updated" if updated else "built-in",
+            source=source,
             latest=info["latest"],
             latest_via=info["via"],
             checked_at=info["checked_at"],
             state=info["state"],
             error=info["error"] or integrity.FAILED.get(name, ""),
-            updatable=self._base is not None,
-            can_revert=updated,
+            updatable=self._base is not None and source != "custom",
+            can_revert=source == "updated",
         )
 
     def state(self) -> BackendsState:
@@ -209,28 +317,54 @@ class BackendUpdater:
 
     # -- check -------------------------------------------------------------------------------------------
 
-    async def check(self) -> BackendsState:
+    async def check(self, prereleases: dict[str, bool] | None = None) -> BackendsState:
         await self.refresh_installed()
         for name in UPDATABLE:
             info = self._info[name]
             if info["state"] in ("updating", "pending_restart") or self._locks[name].locked():
                 continue
+            pre = (
+                prereleases.get(name, self._settings.backend_prereleases)
+                if prereleases is not None
+                else self._settings.backend_prereleases
+            )
             info["state"] = "checking"
             try:
-                info["latest"] = await (self._latest_obscura() if name == "obscura" else self._latest_camoufox())
+                if name == "obscura":
+                    info["latest"] = await self._latest_obscura(prerelease=pre)
+                elif name == "camoufox":
+                    info["latest"] = await self._latest_camoufox(prerelease=pre)
+                else:
+                    info["latest"] = await self._latest_patchright(prerelease=pre)
                 info["error"], info["state"] = "", "idle"
             except Exception as e:
                 info["error"], info["state"] = f"check failed: {_short(e)}", "failed"
             info["checked_at"] = time.time()
         return self.state()
 
-    async def _latest_obscura(self) -> str:
+    async def _latest_obscura(self, prerelease: bool = False) -> str:
+        url = self._settings.obscura_releases_url
         async with httpx.AsyncClient(transport=self._transport, timeout=15.0, follow_redirects=True) as client:
-            resp = await client.get(
-                self._settings.obscura_releases_url, headers={"Accept": "application/vnd.github+json"}
-            )
-            resp.raise_for_status()
-            data = resp.json()
+            if prerelease:
+                list_url = url[: -len("/releases/latest")] + "/releases" if url.endswith("/releases/latest") else url
+                resp = await client.get(
+                    list_url, params={"per_page": 20}, headers={"Accept": "application/vnd.github+json"}
+                )
+                resp.raise_for_status()
+                releases = resp.json()
+                data = None
+                for rel in releases if isinstance(releases, list) else []:
+                    if rel.get("draft"):
+                        continue
+                    if any(a.get("name") == OBSCURA_ASSET for a in rel.get("assets") or []):
+                        data = rel
+                        break
+                if data is None:
+                    raise RuntimeError(f"no {OBSCURA_ASSET} in recent releases")
+            else:
+                resp = await client.get(url, headers={"Accept": "application/vnd.github+json"})
+                resp.raise_for_status()
+                data = resp.json()
         tag = str(data.get("tag_name") or "")
         asset = next((a for a in data.get("assets") or [] if a.get("name") == OBSCURA_ASSET), None)
         if not tag or asset is None:
@@ -242,7 +376,7 @@ class BackendUpdater:
         }
         return tag
 
-    async def _latest_camoufox(self) -> str:
+    async def _latest_camoufox(self, prerelease: bool = False) -> str:
         def read() -> str:
             info = self._info["camoufox"]
             try:
@@ -256,7 +390,9 @@ class BackendUpdater:
             mirror = self._settings.camoufox_mirror_url
             if mirror:
                 try:
-                    version = camoufox_mirror.latest(mirror, self._transport).version  # type: ignore[arg-type]
+                    version = camoufox_mirror.latest(
+                        mirror, self._transport, prerelease=prerelease  # type: ignore[arg-type]
+                    ).version
                 except Exception as e:
                     log.info("camoufox mirror check failed: %s", _short(e))
                 else:
@@ -271,9 +407,15 @@ class BackendUpdater:
 
         return await asyncio.to_thread(read)
 
+    async def _latest_patchright(self, prerelease: bool = False) -> str:
+        try:
+            return importlib.metadata.version("patchright")
+        except importlib.metadata.PackageNotFoundError as e:
+            raise RuntimeError("patchright package is not installed") from e
+
     # -- update / revert ---------------------------------------------------------------------------------
 
-    async def update(self, name: str) -> BackendStatus:
+    async def update(self, name: str, prerelease: bool | None = None) -> BackendStatus:
         if name not in UPDATABLE or self._base is None:
             raise KeyError(name)
         lock = self._locks[name]
@@ -286,26 +428,32 @@ class BackendUpdater:
             info["state"], info["error"] = "updating", ""
             try:
                 if name == "obscura":
-                    await self._update_obscura()
+                    await self._update_obscura(prerelease=prerelease)
                     info["state"] = "idle"
-                else:
-                    await self._update_camoufox()
+                elif name == "camoufox":
+                    await self._update_camoufox(prerelease=prerelease)
                     info["state"] = "pending_restart"
+                else:
+                    await self._update_patchright()
+                    info["state"] = "idle"
             except Exception as e:
                 info["state"], info["error"] = "failed", _short(e)
                 log.warning("%s update failed: %s", name, info["error"])
             else:
                 if name == "obscura":
                     log.info("obscura updated to %s", self._obscura_installed()[0])
+                elif name == "patchright":
+                    log.info("patchright Chromium updated to %s", self._patchright_installed()[0])
                 else:
                     log.info("camoufox build downloaded; the worker restarts to load it")
                     self._request_restart()
         return self._status(name)
 
-    async def _update_obscura(self) -> None:
+    async def _update_obscura(self, prerelease: bool | None = None) -> None:
         assert self._base is not None
-        if not self._asset:
-            await self._latest_obscura()
+        if prerelease is not None or not self._asset:
+            pre = self._settings.backend_prereleases if prerelease is None else prerelease
+            await self._latest_obscura(prerelease=pre)
         tag, url, digest = self._asset["tag"], self._asset["url"], self._asset["digest"]
         if not url.startswith(OBSCURA_DOWNLOAD_PREFIX):
             raise RuntimeError("refusing a download URL outside the obscura GitHub releases")
@@ -389,8 +537,9 @@ class BackendUpdater:
         finally:
             await obscura._terminate_process(proc)
 
-    async def _update_camoufox(self) -> None:
+    async def _update_camoufox(self, prerelease: bool | None = None) -> None:
         assert self._base is not None
+        pre = self._settings.backend_prereleases if prerelease is None else prerelease
         base = self._base / "camoufox"
         stamp = time.strftime("%Y%m%d-%H%M%S")
         staging = base / f"staging-{stamp}"
@@ -405,7 +554,9 @@ class BackendUpdater:
                     raise RuntimeError(f"camoufox fetch failed: {_tail(out)}")
                 log.info("camoufox fetch failed (%s); trying the mirror", _tail(out)[-200:])
                 try:
-                    build = await asyncio.to_thread(camoufox_mirror.latest, mirror, self._transport)
+                    build = await asyncio.to_thread(
+                        camoufox_mirror.latest, mirror, self._transport, prerelease=pre  # type: ignore[arg-type]
+                    )
                     await asyncio.to_thread(camoufox_mirror.install, build, staging, self._transport)
                 except Exception as e:
                     raise RuntimeError(f"camoufox fetch failed: {_tail(out)}; mirror: {_short(e)}") from e
@@ -429,6 +580,37 @@ class BackendUpdater:
             shutil.rmtree(staging, ignore_errors=True)
             raise
 
+    async def _update_patchright(self) -> None:
+        assert self._base is not None
+        base = self._base / "patchright"
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        staging = base / f"staging-{stamp}"
+        staging.mkdir(parents=True)
+        try:
+            env = {**os.environ, "PLAYWRIGHT_BROWSERS_PATH": str(staging)}
+            code, out = await self._run(["patchright", "install", "chromium"], env=env, timeout=900)
+            if code != 0 or patchright_executable(staging) is None:
+                raise RuntimeError(f"patchright install chromium failed: {_tail(out)}")
+            try:
+                ver = importlib.metadata.version("patchright")
+            except importlib.metadata.PackageNotFoundError:
+                ver = next((p.name for p in sorted(staging.glob("chromium-*"), reverse=True)), stamp)
+            (staging / "VERSION").write_text(ver + "\n")
+            await asyncio.to_thread(integrity.write_manifest, staging, ver)
+            versions = base / "versions"
+            versions.mkdir(exist_ok=True)
+            old = _link_target(base / "current")
+            dest = versions / stamp
+            if dest.exists():
+                shutil.rmtree(dest)
+            os.rename(staging, dest)
+            _switch(base / "current", stamp)
+            _prune(base, {stamp} | ({old.name} if old is not None else set()))
+        except BaseException:
+            shutil.rmtree(staging, ignore_errors=True)
+            raise
+        self._pool.retire("patchright")
+
     async def revert(self, name: str) -> BackendStatus:
         if name not in UPDATABLE or self._base is None:
             raise KeyError(name)
@@ -445,8 +627,8 @@ class BackendUpdater:
                 self._info[name]["state"], self._info[name]["error"] = "failed", _short(e)
                 return self._status(name)
             self._info[name]["error"] = ""
-            if name == "obscura":
-                self._pool.retire("obscura")
+            if name in ("obscura", "patchright"):
+                self._pool.retire(name)
             else:
                 self._info[name]["state"] = "pending_restart"
                 self._request_restart()
@@ -457,13 +639,24 @@ class BackendUpdater:
     def start(self) -> None:
         if self._settings.backend_auto_update and self._base is not None and self._task is None:
             self._task = asyncio.create_task(self._auto_loop())
+        if self._base is not None and self._bootstrap_task is None:
+            default = self._settings.default_backend
+            if not self.is_installed(default):
+                self._bootstrap_task = asyncio.create_task(self._bootstrap_default(default))
+
+    async def _bootstrap_default(self, name: str) -> None:
+        log.info("default backend %s is missing; downloading in background", name)
+        st = await self.update(name)
+        log.info("bootstrap %s: %s %s", name, st.state, st.error)
 
     async def stop(self) -> None:
-        if self._task is not None:
-            self._task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await self._task
-            self._task = None
+        for attr in ("_task", "_bootstrap_task"):
+            task = getattr(self, attr)
+            if task is not None:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+                setattr(self, attr, None)
 
     async def _auto_loop(self) -> None:
         interval = max(parse_duration(self._settings.backend_update_interval), MIN_UPDATE_S)

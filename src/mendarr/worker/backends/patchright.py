@@ -38,6 +38,12 @@ async def launch(
     upstream = settings.upstream
     args = ["--window-size=1280,720"]
     extra: dict = {}
+    from mendarr.worker.backend_updates import patchright_custom, patchright_executable, patchright_overlay
+
+    custom = patchright_custom(settings)
+    exe = patchright_executable(custom) if custom is not None else patchright_overlay(settings)
+    if exe is not None:
+        extra["executable_path"] = str(exe)
     if upstream is not None:
         extra["proxy"] = upstream.playwright()
         args.append("--force-webrtc-ip-handling-policy=disable_non_proxied_udp")  # no WebRTC UDP around the proxy

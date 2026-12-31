@@ -46,7 +46,7 @@ async def test_obscura_tampered_binary_falls_back(tmp_path, caplog):
     assert "failed its integrity check" in caplog.text
     up = BackendUpdater(s, None, is_idle=lambda: True, request_restart=lambda: None)
     st = next(b for b in up.state().backends if b.name == "obscura")
-    assert st.source == "built-in" and "integrity check failed" in st.error
+    assert st.source in ("built-in", "missing") and "integrity check failed" in st.error
 
 
 async def test_obscura_missing_manifest_falls_back(tmp_path, caplog):

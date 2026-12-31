@@ -194,9 +194,9 @@ class WorkerInfo(BaseModel):
 
 class BackendStatus(BaseModel):
     name: str  # obscura | camoufox | patchright
-    component: str  # what an update replaces: "binary" | "browser build" | "" (not updatable here)
+    component: str  # what an update replaces: "binary" | "browser build" | "Chromium"
     installed: str = ""  # version in use; "" = unknown
-    source: Literal["built-in", "updated"] = "built-in"
+    source: Literal["built-in", "updated", "custom", "missing"] = "built-in"
     latest: str = ""  # from the last check; "" = not checked
     latest_via: str = ""  # where `latest` came from when not the official releases, e.g. "mirror"
     checked_at: float = 0.0
@@ -204,7 +204,15 @@ class BackendStatus(BaseModel):
     error: str = ""
     updatable: bool = False
     can_revert: bool = False  # an updated version is active
-    note: str = ""  # e.g. "Chromium is pinned to the patchright package: rebuild the image"
+    note: str = ""
+
+
+class BackendCheckRequest(BaseModel):
+    prereleases: dict[str, bool] = Field(default_factory=dict)
+
+
+class BackendUpdateRequest(BaseModel):
+    prerelease: bool | None = None
 
 
 class BackendsState(BaseModel):
