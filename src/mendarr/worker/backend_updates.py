@@ -142,6 +142,9 @@ def patchright_overlay(settings: Settings) -> Path | None:
     return patchright_executable(root) if integrity._CHECKED[key] else None
 
 
+CAMOUFOX_CACHE_PREFIXES = ("camoucat/fontconfig/", "camoufox/fontconfig/", "camoucore/", "fontconfig/")
+
+
 def camoufox_overlay(settings: Settings) -> Path | None:
     """The managed Camoufox cache root (`<dir>/camoufox/current`, an XDG cache root), None = missing/built-in.
     The build is verified against its manifest once per process (and per build).
@@ -156,7 +159,7 @@ def camoufox_overlay(settings: Settings) -> Path | None:
         return None
     key = str(root)
     if key not in integrity._CHECKED:
-        bad = integrity.verify_manifest(root, no_extra_exec=True)
+        bad = integrity.verify_manifest(root, no_extra_exec=True, ignore_prefixes=CAMOUFOX_CACHE_PREFIXES)
         integrity._CHECKED[key] = bad is None
         if bad is None:
             integrity.FAILED.pop("camoufox", None)
@@ -637,7 +640,9 @@ class BackendUpdater:
             code, out = await self._run(["mendarr-worker", "smoke"], env=env, timeout=180)
             if code != 0 or "Firefox" not in _tail(out):
                 raise RuntimeError(f"the new Camoufox build failed its test launch: {_tail(out)}")
-            await asyncio.to_thread(integrity.write_manifest, staging, stamp)
+            await asyncio.to_thread(
+                integrity.write_manifest, staging, stamp, ignore_prefixes=CAMOUFOX_CACHE_PREFIXES
+            )
             versions = base / "versions"
             versions.mkdir(exist_ok=True)
             old = _link_target(base / "current")

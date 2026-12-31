@@ -217,6 +217,18 @@ def test_latest_exact_version():
         cm.latest(API, releases_transport(data), version="157.0")
 
 
+def test_latest_skips_legacy_undigested_releases():
+    # Live daijro/camoucat has pre-2025 releases without asset.digest alongside newer digested builds
+    old = {"tag_name": "v135.0.1-beta.24", "name": "v135.0.1-beta.24", "prerelease": False, "assets": [{
+        "name": f"camoufox-135.0.1-beta.24-lin.{cm._arch()}.zip",
+        "browser_download_url": "https://dl.example/old.zip",
+    }]}
+    new = {"tag_name": "v159.0-beta.54", "name": "v159.0-beta.54", "prerelease": False, "assets": [
+        camoucat_asset("159.0-beta.54"),
+    ]}
+    assert cm.latest(API, releases_transport([new, old])).version == "159.0-beta.54"
+
+
 def test_install_without_force_pin_leaves_choice_unset(tmp_path):
     data = zip_bytes()
     transport = httpx.MockTransport(lambda req: httpx.Response(200, content=data))

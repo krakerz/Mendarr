@@ -5,6 +5,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.5.2] — 2026-12-31
+
+### Fixed
+- Skipped legacy pre-2025 GitHub releases without asset `sha256` digests in `camoufox_mirror.latest()` when newer digested builds exist (still refusing if no digested build matches), fixing `daijro/camoucat` release checks falling back to the older `jo-inc/camofox-browser` mirror (`159.0-beta.43` instead of `159.0-beta.54`).
+- Ignored Camoucat/Camoucore runtime cache subdirectories (`camoucat/fontconfig/`, `camoufox/fontconfig/`, `camoucore/`, `fontconfig/`) in the Camoufox overlay integrity manifest so runtime fontconfig/GeoIP files written under `XDG_CACHE_HOME` do not trigger false `integrity check failed` errors after restart.
+- Added `libatomic1` to `docker/Dockerfile.browser` so Patchright `1.66.1`'s bundled Node driver (`libatomic.so.1`) starts cleanly in the container.
+
 ## [1.5.1] — 2026-12-31
 
 ### Fixed

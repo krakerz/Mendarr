@@ -89,6 +89,23 @@ def test_camoucat_overlay_verified_ok(tmp_path):
     assert camoufox_overlay(Settings(backends_dir=str(tmp_path))) is not None
 
 
+def test_camoucat_runtime_cache_files_do_not_break_integrity(tmp_path):
+    root = tmp_path / "camoufox" / "versions" / "v3"
+    (root / "camoucat" / "browsers").mkdir(parents=True)
+    (root / "camoucat" / "config.json").write_text("{}")
+    exe = root / "camoucat" / "browsers" / "camoucat-bin"
+    exe.write_bytes(b"x")
+    exe.chmod(0o755)
+    integrity.write_manifest(root, "v3")
+    _switch(tmp_path / "camoufox" / "current", "v3")
+    # Runtime caches written by camoucat/camoucore into XDG_CACHE_HOME after install
+    (root / "camoucat" / "fontconfig").mkdir(parents=True)
+    (root / "camoucat" / "fontconfig" / "fonts-edf1725dc498.conf").write_text("<fontconfig/>")
+    (root / "camoucore" / "geoip" / "mmdb").mkdir(parents=True)
+    (root / "camoucore" / "geoip" / "mmdb" / "GeoLite2-City.mmdb").write_bytes(b"db")
+    assert camoufox_overlay(Settings(backends_dir=str(tmp_path))) is not None
+
+
 def test_camoufox_tampered_file_falls_back(tmp_path, caplog):
     root = fake_camoufox(tmp_path)
     (root / "camoufox" / "browsers" / "camoufox-bin").write_bytes(b"y")
