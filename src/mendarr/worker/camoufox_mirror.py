@@ -101,6 +101,7 @@ def latest(
 
         def pick(rels: list[dict]) -> tuple[tuple, MirrorBuild, dict] | None:
             found_best: tuple[tuple, MirrorBuild, dict] | None = None
+            undigested: str | None = None
             for rel in rels:
                 for asset in rel.get("assets") or []:
                     m = ASSET_RE.match(str(asset.get("name") or ""))
@@ -111,7 +112,11 @@ def latest(
                         continue
                     digest = str(asset.get("digest") or "")
                     if not digest.startswith("sha256:"):
-                        raise MirrorError(f"mirror asset {asset['name']} has no sha256 digest; refusing it")
+                        # Older GitHub releases (pre-mid-2025) predate asset digests; skip them when newer
+                        # digested builds exist, but still refuse if nothing digested matches.
+                        if undigested is None:
+                            undigested = asset["name"]
+                        continue
                     build = MirrorBuild(
                         version=found,
                         asset_url=str(asset.get("browser_download_url") or ""),
@@ -122,6 +127,8 @@ def latest(
                     key = _version_key(found)
                     if found_best is None or key > found_best[0]:
                         found_best = (key, build, rel)
+            if found_best is None and undigested is not None:
+                raise MirrorError(f"mirror asset {undigested} has no sha256 digest; refusing it")
             return found_best
 
         if prerelease:

@@ -23,13 +23,16 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def _files(root: Path) -> list[Path]:
+def _files(root: Path, *, ignore_prefixes: tuple[str, ...] = ()) -> list[Path]:
     """Regular files and symlinks under `root` (symlinked dirs are not followed), except the manifest itself."""
     out = []
     for dirpath, dirs, names in os.walk(root):
         for n in [*names, *(d for d in dirs if (Path(dirpath) / d).is_symlink())]:
             p = Path(dirpath) / n
             if (p.is_symlink() or p.is_file()) and not (p.parent == root and n == MANIFEST):
+                rel = str(p.relative_to(root))
+                if ignore_prefixes and rel.startswith(ignore_prefixes):
+                    continue
                 out.append(p)
     return out
 
@@ -39,14 +42,22 @@ def _digest(p: Path) -> str:
     return f"link:{os.readlink(p)}" if p.is_symlink() else sha256_file(p)
 
 
-def write_manifest(root: Path, version: str, only: list[str] | None = None) -> None:
+def write_manifest(
+    root: Path, version: str, only: list[str] | None = None, *, ignore_prefixes: tuple[str, ...] = ()
+) -> None:
     """Record the hashes of `only` (relative paths) or of every file and symlink under `root`."""
-    rels = only if only is not None else [str(p.relative_to(root)) for p in _files(root)]
+    rels = only if only is not None else [str(p.relative_to(root)) for p in _files(root, ignore_prefixes=ignore_prefixes)]
     files = {r: _digest(root / r) for r in sorted(rels)}
     (root / MANIFEST).write_text(json.dumps({"version": version, "files": files}, indent=1))
 
 
-def verify_manifest(root: Path, *, only: list[str] | None = None, no_extra_exec: bool = False) -> str | None:
+def verify_manifest(
+    root: Path,
+    *,
+    only: list[str] | None = None,
+    no_extra_exec: bool = False,
+    ignore_prefixes: tuple[str, ...] = (),
+) -> str | None:
     """None when `root` matches its manifest, else a short reason. `only` checks just those listed files."""
     try:
         data = json.loads((root / MANIFEST).read_text())
@@ -63,7 +74,7 @@ def verify_manifest(root: Path, *, only: list[str] | None = None, no_extra_exec:
         if _digest(p) != want:
             return f"{rel} changed"
     if no_extra_exec:  # a browser also loads unlisted non-executables (prefs, libs): any extra entry fails
-        for p in _files(root):
+        for p in _files(root, ignore_prefixes=ignore_prefixes):
             if str(p.relative_to(root)) not in files:
                 return f"unlisted file {p.relative_to(root)}"
     return None
