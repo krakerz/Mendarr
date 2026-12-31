@@ -591,7 +591,10 @@ class BackendUpdater:
             code, out = await self._run(["patchright", "install", "chromium"], env=env, timeout=900)
             if code != 0 or patchright_executable(staging) is None:
                 raise RuntimeError(f"patchright install chromium failed: {_tail(out)}")
-            ver = importlib.metadata.version("patchright")
+            try:
+                ver = importlib.metadata.version("patchright")
+            except importlib.metadata.PackageNotFoundError:
+                ver = next((p.name for p in sorted(staging.glob("chromium-*"), reverse=True)), stamp)
             (staging / "VERSION").write_text(ver + "\n")
             await asyncio.to_thread(integrity.write_manifest, staging, ver)
             versions = base / "versions"

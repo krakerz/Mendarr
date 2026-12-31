@@ -36,7 +36,7 @@ jobs:
         with:
           path: .docker-cache-warm
           lookup-only: true
-          key: docker-warm-${{ runner.os }}-${{ hashFiles('uv.lock', 'pyproject.toml', 'README.md', 'docker/Dockerfile.api', 'docker/Dockerfile.browser', 'src/mendarr/worker/camoufox_mirror.py') }}
+          key: docker-warm-${{ runner.os }}-${{ hashFiles('uv.lock', 'pyproject.toml', 'README.md', 'docker/Dockerfile.api', 'docker/Dockerfile.browser') }}
 
   test:
     name: Run Unit Tests
