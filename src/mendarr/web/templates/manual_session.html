@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% import "_macros.html" as m with context %}
 {% block title %}Manual solve — {{ s.domain }}{% endblock %}
+{% block fact %}<span>Slot <span class="num">{{ s.slot }}</span></span><span>{{ s.backend|backend_label }}</span>{% endblock %}
 {% block content %}
 <div class="crumbs">
   <a href="/ui/manual">Manual solve</a>
@@ -9,13 +10,10 @@
   <span>/</span>
   <span>{{ s.domain }}</span>
 </div>
-<header class="page-head">
-  <div>
-    <h1>Manual solve — {{ s.domain }}</h1>
-    <p class="page-sub" style="margin-top: 4px;">Drive the page in the live view below, or let Mendarr try its solver on it. Nothing is captured until you click Finish &amp; Capture.</p>
-  </div>
+<div class="page-bar">
+  <p class="page-sub">Drive the page in the live view below, or let Mendarr try its solver on it. Nothing is captured until you click Finish &amp; Capture.</p>
   {% if s.active %}
-  <div class="actions" style="display: flex; gap: 8px;">
+  <div class="actions">
     <form method="post" action="/ui/manual/{{ s.id }}/autosolve">{{ m.csrf_field() }}
       <button class="btn btn-sm" {% if s.autosolving %}disabled{% endif %}>{{ m.icon("play") }} Attempt auto solve</button></form>
     <form method="post" action="/ui/manual/{{ s.id }}/finish">{{ m.csrf_field() }}
@@ -24,7 +22,7 @@
       <button class="btn btn-sm btn-danger">{{ m.icon("x") }} Cancel session</button></form>
   </div>
   {% endif %}
-</header>
+</div>
 
 <div class="card" style="margin-bottom: 20px;">
   <div class="field" style="margin-bottom: 12px;">
@@ -41,4 +39,4 @@
 </div>
 <div id="vnc" class="vnc" data-slot="{{ s.slot }}" data-active="{{ 1 if s.active else 0 }}"></div>
 {% endblock %}
-{% block scripts %}<script type="module" src="/ui/static/js/manual.js"></script>{% endblock %}
+{% block scripts %}{{ super() }}<script type="module" src="/ui/static/js/manual.js"></script>{% endblock %}

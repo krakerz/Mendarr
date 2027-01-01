@@ -199,6 +199,20 @@ async def test_guard_then_good_candidate_promoted(env):
     assert env.store.attempts(inc["id"])[0]["prompt_ref"] == f"heal/{inc['id']}/a1-prompt.json"
 
 
+async def test_llm_fix_is_a_mend_until_rolled_back(env):
+    healer = env.make()
+    await env.fail()
+    env.llm.texts = [GOOD_REPLY]
+    env.worker.solve_results = [ok()]
+    await healer.tick()
+    inc = only_incident(env)
+    mend = env.store.mends(0)["example.com"]
+    assert mend["how"] == "llm" and mend["incident"] == inc["id"]
+    assert mend["version"] == env.store.active("example.com").version
+    env.store.rollback("example.com")
+    assert env.store.mends(0) == {}
+
+
 async def test_windows_then_manual_then_gave_up(env):
     healer = env.make()
     await env.fail()
@@ -280,6 +294,7 @@ async def test_tier0_retry_passes_as_transient(env):
     assert inc["state"] == "solved" and inc["note"].startswith("transient")
     assert env.llm.calls == 0
     assert [a["result"] for a in env.store.attempts(inc["id"])] == ["retry_passed"]
+    assert env.store.mends(0) == {}
 
 
 async def test_tier0_backend_switch_promoted(env):
@@ -293,6 +308,7 @@ async def test_tier0_backend_switch_promoted(env):
     active = env.store.active("example.com")
     assert active is not None and active.author == "llm" and active.backend == "patchright"
     assert env.notifier.events() == ["healed"]
+    assert env.store.mends(0)["example.com"]["how"] == "switch"
 
 
 async def test_cross_incident_replay_and_default_proposal(env):
@@ -306,6 +322,7 @@ async def test_cross_incident_replay_and_default_proposal(env):
     assert only_incident(env, "b.org")["state"] == "solved"
     b = env.store.active("b.org")
     assert b is not None and b.author == "llm"
+    assert {d: m["how"] for d, m in env.store.mends(0).items()} == {"a.org": "llm", "b.org": "cross"}
     [prop] = [r for r in env.store.list("_default") if r.author == "llm"]
     assert prop.status == "candidate" and prop.notes == "proposed _default: passed a.org, b.org"
     assert prop.confirmations == 1
@@ -577,6 +594,7 @@ async def test_pending_site_candidate_solves_the_incident_first(env):
     assert env.store.active("example.com").version == cand.version
     assert env.llm.calls == 0
     assert env.notifier.events() == ["auto_promoted"]
+    assert env.store.mends(0)["example.com"]["how"] == "auto_promote"
 
 
 async def test_failing_pending_candidate_is_rejected_then_the_llm_runs(env):
@@ -604,3 +622,4 @@ async def test_pending_default_heals_an_incident_as_a_site_copy(env):
     assert rec.status == "candidate" and rec.confirmations == 2
     assert env.llm.calls == 0
     assert env.notifier.events() == ["healed"]
+    assert env.store.mends(0)["example.com"]["how"] == "pending"

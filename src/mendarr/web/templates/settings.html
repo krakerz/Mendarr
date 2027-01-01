@@ -1,478 +1,1021 @@
 {% extends "base.html" %}
 {% import "_macros.html" as m with context %}
 {% block title %}Settings{% endblock %}
+{% block head %}
+<script src="/ui/static/js/settings.js?v={{ asset_v }}" defer></script>
+<script src="/ui/static/js/backend-order.js?v={{ asset_v }}" defer></script>
+<script src="/ui/static/js/backends.js?v={{ asset_v }}" defer></script>
+{% endblock %}
+{% block fact -%}
+<span>{% if error %}Save failed{% elif saved_at %}Saved <span class="num">{{ (saved_at|ago)|replace(' ago', '') }}</span> ago{% else %}Not saved yet{% endif %}</span>
+{%- endblock %}
+{% block flashes %}{% endblock %}
 {% block content %}
-<header class="page-head">
-  <div>
-    <h1>Settings</h1>
-    <p class="page-sub">Editing <code>{{ path }}</code>. Form changes rewrite the file cleanly; Raw YAML keeps custom formatting.</p>
-  </div>
-</header>
-
-{% if error %}<p class="flash flash-err">{{ m.icon("triangle-alert") }} <span>{{ error }}</span></p>{% endif %}
+{% set flash_ok = request.query_params.get('ok') or '' %}
+{% set flash_err = error or request.query_params.get('err') or '' %}
+{% set bv = backends_view %}
+{% set uv = updates.view %}
+{% set shown = solver.backend_order or solver.backends %}
+{% set hud = ui.hide_unused_days if ui.hide_unused_days != "" else ui.default %}
 {% if file_error %}<p class="flash flash-err">{{ m.icon("triangle-alert") }} <span>The file cannot be read: {{ file_error }}. Fix it in Raw YAML first.</span></p>{% endif %}
 
-<div class="card" style="margin-bottom: 24px; padding: 12px 18px; font-size: 0.8125rem;">
-  <div class="row" style="gap: 16px;">
-    <span>Healer: <strong style="color: var(--fg);">{{ "enabled" if env.healer_enabled else "disabled" }}</strong></span>
-    <span class="muted">·</span>
-    <span>Public URL: <strong style="color: var(--fg);">{{ env.public_url or "not set" }}</strong></span>
-    <span class="muted">·</span>
-    <span>Data dir: <code style="font-size: 0.75rem;">{{ env.data_dir }}</code></span>
-    <span class="muted">·</span>
-    <span>User: <strong style="color: var(--fg);">{{ env.ui_user or user or "not set" }}</strong></span>
-  </div>
-</div>
+<section class="split" id="settings-split" aria-label="Settings and editor" data-anchor="{{ anchor|default('') }}" data-flash-ok="{{ flash_ok }}" data-flash-err="{{ flash_err }}">
+  <div class="left-col" id="settings-list" aria-label="Settings">
+    <div class="sec-label">Dashboard user</div>
+    <div class="set" id="credentials" role="group" aria-label="Dashboard user settings">
+      <button type="button" class="srow wide is-readonly" data-row="ui_user" data-sec="Dashboard user" data-title="Active user" data-readonly="1" aria-selected="false">
+        <span class="srow-name cut" title="Active user">Active user</span>
+        <span class="srow-right"><span class="srow-val cut" title="{{ env.ui_user or user or 'not set' }}">{{ env.ui_user or user or "not set" }}</span><span class="srow-env">env</span></span>
+      </button>
+      <button type="button" class="srow wide is-readonly" data-row="public_url" data-sec="Dashboard user" data-title="Public URL" data-readonly="1" aria-selected="false">
+        <span class="srow-name cut" title="Public URL">Public URL</span>
+        <span class="srow-right"><span class="srow-val cut" title="{{ env.public_url or 'not set' }}">{{ env.public_url or "not set" }}</span><span class="srow-env">env</span></span>
+      </button>
+      <button type="button" class="srow wide is-readonly" data-row="data_dir" data-sec="Dashboard user" data-title="Data directory" data-readonly="1" aria-selected="false">
+        <span class="srow-name cut" title="Data directory">Data directory</span>
+        <span class="srow-right"><span class="srow-val cut" title="{{ env.data_dir }}">{{ env.data_dir }}</span><span class="srow-env">env</span></span>
+      </button>
+    </div>
 
-<div class="stack">
-  <section id="credentials" class="card">
-    <div class="card-head">
-      <h2>{{ m.icon("shield-check") }} Credentials / Dashboard User</h2>
+    <div class="sec-label">LLM endpoints</div>
+    <div class="set" id="llm" role="group" aria-label="LLM endpoints settings">
+      <button type="button" class="srow wide" data-row="llm_order" data-sec="LLM endpoints" data-title="Execution priority order" data-form="form-llm-order" aria-selected="false">
+        <span class="srow-name cut" title="Execution priority order">Execution priority order</span>
+        <span class="srow-val cut" title="{{ order or 'none' }}">{{ order or "none" }}</span>
+      </button>
+      {% for p in profiles %}
+      {% set rank_label = (p.rank ~ (['st','nd','rd'][p.rank - 1] if p.rank < 4 else 'th')) if p.rank else 'unused' %}
+      {% set p_title = p.name ~ ' (' ~ rank_label ~ ')' %}
+      {% set p_fail = p.status and p.status.state not in ('ok', 'on', 'active') %}
+      {% set p_val = (p.model or 'auto') ~ ((' · ' ~ ('ok' if p.status.state == 'ok' else p.status.code)) if p.status else '') %}
+      <button type="button" class="srow{{ ' fail' if p_fail }}" data-row="llm_{{ p.name }}" data-sec="LLM endpoints" data-title="{{ p_title }}" data-form="form-llm-{{ p.name }}" data-llm-row="{{ p.name }}" aria-selected="false">
+        <span class="srow-name cut" title="{{ p_title }}">{{ p_title }}</span>
+        <span class="srow-val cut" title="{{ p_val }}">{{ p_val }}</span>
+      </button>
+      <button type="button" class="more" data-gear="llm_{{ p.name }}" data-sec="LLM endpoints" data-title="{{ p_title }}" data-form="form-llm-{{ p.name }}" aria-pressed="false" aria-label="More options for {{ p.name }}" title="More options for {{ p.name }}">{{ m.glyph("gear") }}</button>
+      {% endfor %}
+      <button type="button" class="srow wide" data-row="llm_add" data-sec="LLM endpoints" data-title="Add new endpoint" data-form="form-llm-add" data-save-label="Add endpoint" aria-selected="false">
+        <span class="srow-name cut" title="Add new endpoint">Add new endpoint</span>
+        <span class="srow-val cut" title="new profile">new profile</span>
+      </button>
     </div>
-    <div style="font-size: 0.875rem;">
-      <p style="margin: 0 0 8px;">
-        Active dashboard user: <strong class="mono" style="color: var(--fg);">{{ env.ui_user or user or "not set" }}</strong>
-      </p>
-      <p class="muted" style="margin: 0; font-size: 0.8125rem; line-height: 1.5;">
-        User and password credentials are configured securely via environment variables <code class="mono">MENDARR_UI_USER</code> and <code class="mono">MENDARR_UI_PASSWORD</code> to prevent credentials from being exposed or rewritten in plain text files.
-      </p>
-    </div>
-  </section>
-  <section id="llm" class="card">
-    <div class="card-head">
-      <h2>{{ m.icon("network") }} LLM endpoints</h2>
-    </div>
-    
-    <form method="post" action="/ui/settings/llm-order" class="form-grid" style="margin-bottom: 8px;">
-      {{ m.csrf_field() }}
-      <label for="order">Execution priority order</label>
-      <input id="order" name="order" value="{{ order }}" placeholder="pc, laptop, openrouter">
-      <span></span>
-      <div>
-        <button class="btn btn-primary">{{ m.icon("save") }} Save order</button>
-      </div>
-    </form>
 
-    {% for p in profiles %}
-    <div class="endpoint">
-    <div class="endpoint-head">
-      <div class="endpoint-id">
-        {% if p.rank %}<span class="order-pos" title="Tried {{ p.rank }}{{ ['st','nd','rd'][p.rank - 1] if p.rank < 4 else 'th' }} in the priority order">{{ p.rank }}</span>
-        {% else %}<span class="order-pos off" title="Not in the priority order: never used">–</span>{% endif %}
-        <div>
-          <div class="endpoint-name mono">{{ p.name }}</div>
-          <div class="endpoint-url muted mono" title="{{ p.base_url }}">{{ p.base_url }}</div>
-        </div>
-      </div>
-      <div class="actions">
-        <span id="check-{{ p.name }}" class="endpoint-status" aria-live="polite">{% if p.status %}{% set status = p.status %}{% include "_settings_check.html" %}{% endif %}</span>
-        <button class="btn btn-sm" hx-post="/ui/settings/llm/{{ p.name }}/check" hx-target="#check-{{ p.name }}" hx-indicator="#check-{{ p.name }}">{{ m.icon("refresh-cw") }} Test connection</button>
-        <form method="post" action="/ui/settings/llm/{{ p.name }}/delete" onsubmit="return confirm('Delete endpoint {{ p.name|e }}?')">
-          {{ m.csrf_field() }}
-          <button class="btn btn-sm btn-icon btn-ghost btn-ghost-danger" title="Delete endpoint {{ p.name }}" aria-label="Delete endpoint {{ p.name }}">{{ m.icon("trash-2") }}</button>
-        </form>
-      </div>
+    <div class="sec-label">Healer</div>
+    <div class="set" id="budgets" role="group" aria-label="Healer settings">
+      {% set healer_val = "off · MENDARR_HEALER_ENABLED" if not env.healer_enabled else ("on" if cfg.healer.enabled else "off") %}
+      <button type="button" class="srow wide" data-row="healer_enabled" data-sec="Healer" data-title="Healer active" data-form="form-budgets" aria-selected="false">
+        <span class="srow-name cut" title="Healer active">Healer active</span>
+        <span class="srow-val cut" title="{{ healer_val }}">{{ healer_val }}</span>
+      </button>
+      {% set mw_val = dur.mended_window or dur.defaults.mended_window %}
+      <button type="button" class="srow wide" data-row="mended_window" data-sec="Healer" data-title="Mended window" data-form="form-budgets" aria-selected="false">
+        <span class="srow-name cut" title="Mended window">Mended window</span>
+        <span class="srow-val cut" title="{{ mw_val }}">{{ mw_val }}</span>
+      </button>
+      <button type="button" class="srow wide" data-row="auto_attempts" data-sec="Healer" data-title="Auto attempts" data-form="form-budgets" aria-selected="false">
+        <span class="srow-name cut" title="Auto attempts">Auto attempts</span>
+        <span class="srow-val cut" title="{{ cfg.escalation.auto_attempts }}">{{ cfg.escalation.auto_attempts }}</span>
+      </button>
+      <button type="button" class="srow wide" data-row="heal_rounds" data-sec="Healer" data-title="Heal rounds" data-form="form-budgets" aria-selected="false">
+        <span class="srow-name cut" title="Heal rounds">Heal rounds</span>
+        <span class="srow-val cut" title="{{ cfg.escalation.heal_rounds }}">{{ cfg.escalation.heal_rounds }}</span>
+      </button>
+      <button type="button" class="srow wide" data-row="heal_windows" data-sec="Healer" data-title="Heal windows" data-form="form-budgets" aria-selected="false">
+        <span class="srow-name cut" title="Heal windows">Heal windows</span>
+        <span class="srow-val cut" title="{{ dur.heal_windows }}">{{ dur.heal_windows }}</span>
+      </button>
+      <button type="button" class="srow wide" data-row="agent_tier" data-sec="Healer" data-title="Agent tier" data-form="form-budgets" aria-selected="false">
+        <span class="srow-name cut" title="Agent tier">Agent tier</span>
+        <span class="srow-val cut">{{ "on" if cfg.escalation.agent_tier else "off" }}</span>
+      </button>
+      <button type="button" class="srow wide" data-row="agent_wait" data-sec="Healer" data-title="Agent wait" data-form="form-budgets" aria-selected="false">
+        <span class="srow-name cut" title="Agent wait">Agent wait</span>
+        <span class="srow-val cut" title="{{ dur.agent_wait }}">{{ dur.agent_wait }}</span>
+      </button>
+      {% set mn_val = cfg.escalation.manual.notify|join(", ") if cfg.escalation.manual.notify else "none" %}
+      <button type="button" class="srow wide" data-row="manual_notify" data-sec="Healer" data-title="Manual notify" data-form="form-budgets" aria-selected="false">
+        <span class="srow-name cut" title="Manual notify">Manual notify</span>
+        <span class="srow-val cut" title="{{ mn_val }}">{{ mn_val }}</span>
+      </button>
+      <button type="button" class="srow wide" data-row="hold_requests" data-sec="Healer" data-title="Hold requests" data-form="form-budgets" aria-selected="false">
+        <span class="srow-name cut" title="Hold requests">Hold requests</span>
+        <span class="srow-val cut">{{ "on" if cfg.escalation.manual.hold_requests else "off" }}</span>
+      </button>
+      <button type="button" class="srow wide" data-row="daily_rounds" data-sec="Healer" data-title="Daily rounds max" data-form="form-budgets" aria-selected="false">
+        <span class="srow-name cut" title="Daily rounds max">Daily rounds max</span>
+        <span class="srow-val cut" title="{{ cfg.healer.daily_rounds }}">{{ cfg.healer.daily_rounds }}</span>
+      </button>
+      <button type="button" class="srow wide" data-row="trace_keep" data-sec="Healer" data-title="Traces kept" data-form="form-budgets" aria-selected="false">
+        <span class="srow-name cut" title="Traces kept">Traces kept</span>
+        <span class="srow-val cut" title="{{ cfg.healer.trace_keep }}">{{ cfg.healer.trace_keep }}</span>
+      </button>
+      {% set poll_val = dur.poll_s or dur.defaults.poll_s %}
+      <button type="button" class="srow wide" data-row="poll_s" data-sec="Healer" data-title="Poll interval" data-form="form-budgets" aria-selected="false">
+        <span class="srow-name cut" title="Poll interval">Poll interval</span>
+        <span class="srow-val cut" title="{{ poll_val }}">{{ poll_val }}</span>
+      </button>
+      {% set lw_val = dur.llm_wait_s or dur.defaults.llm_wait_s %}
+      <button type="button" class="srow wide" data-row="llm_wait_s" data-sec="Healer" data-title="LLM wait timeout" data-form="form-budgets" aria-selected="false">
+        <span class="srow-name cut" title="LLM wait timeout">LLM wait timeout</span>
+        <span class="srow-val cut" title="{{ lw_val }}">{{ lw_val }}</span>
+      </button>
+      {% set gu_val = dur.give_up_after or dur.defaults.give_up_after %}
+      <button type="button" class="srow wide" data-row="give_up_after" data-sec="Healer" data-title="Give up after" data-form="form-budgets" aria-selected="false">
+        <span class="srow-name cut" title="Give up after">Give up after</span>
+        <span class="srow-val cut" title="{{ gu_val }}">{{ gu_val }}</span>
+      </button>
+      {% set rt_val = dur.replay_timeout_s or dur.defaults.replay_timeout_s %}
+      <button type="button" class="srow wide" data-row="replay_timeout_s" data-sec="Healer" data-title="Replay timeout" data-form="form-budgets" aria-selected="false">
+        <span class="srow-name cut" title="Replay timeout">Replay timeout</span>
+        <span class="srow-val cut" title="{{ rt_val }}">{{ rt_val }}</span>
+      </button>
+      <button type="button" class="srow wide" data-row="cross_replay_max" data-sec="Healer" data-title="Cross-replay max" data-form="form-budgets" aria-selected="false">
+        <span class="srow-name cut" title="Cross-replay max">Cross-replay max</span>
+        <span class="srow-val cut" title="{{ cfg.healer.cross_replay_max }}">{{ cfg.healer.cross_replay_max }}</span>
+      </button>
+      <button type="button" class="srow wide" data-row="auto_promote" data-sec="Healer" data-title="Auto-promote" data-form="form-budgets" aria-selected="false">
+        <span class="srow-name cut" title="Auto-promote">Auto-promote</span>
+        <span class="srow-val cut">{{ "on" if cfg.healer.auto_promote else "off" }}</span>
+      </button>
+      <button type="button" class="srow wide" data-row="auto_promote_after" data-sec="Healer" data-title="Auto-promote after" data-form="form-budgets" aria-selected="false">
+        <span class="srow-name cut" title="Auto-promote after">Auto-promote after</span>
+        <span class="srow-val cut" title="{{ cfg.healer.auto_promote_after }}">{{ cfg.healer.auto_promote_after }}</span>
+      </button>
+      {% set ci_val = dur.confirm_interval_s or dur.defaults.confirm_interval_s %}
+      <button type="button" class="srow wide" data-row="confirm_interval_s" data-sec="Healer" data-title="Confirm interval" data-form="form-budgets" aria-selected="false">
+        <span class="srow-name cut" title="Confirm interval">Confirm interval</span>
+        <span class="srow-val cut" title="{{ ci_val }}">{{ ci_val }}</span>
+      </button>
     </div>
-    <form method="post" action="/ui/settings/llm/{{ p.name }}" class="form-grid">
-      {{ m.csrf_field() }}
-      <label>Base URL</label><input name="base_url" value="{{ p.base_url }}" required>
-      <label>Model</label>{% include "_settings_model.html" %}
-      <label>API key</label><input type="password" name="api_key" autocomplete="new-password" placeholder="{{ p.secret }}">
-      <span></span>
-      <div class="checks">
-        <label><input type="checkbox" name="clear_api_key"> Clear saved API key</label>
-        <label><input type="checkbox" name="vision"{% if p.vision %} checked{% endif %}> Support vision (screenshot inspection)</label>
-      </div>
-      <label>Reasoning effort</label><input name="reasoning_effort" value="{{ p.reasoning_effort }}" placeholder="default">
-      <label for="extra-{{ p.name }}">Extra request JSON</label><div>
-        <textarea id="extra-{{ p.name }}" name="extra_body" rows="2" class="mono" spellcheck="false" placeholder="optional JSON object">{{ p.extra_body }}</textarea>
-        <div class="hint">Merged into every request, e.g. <code>{"chat_template_kwargs": {"enable_thinking": false}}</code> to turn thinking off on Qwen3 / vLLM / NIM</div>
-      </div>
-      <label>Max tokens</label><input name="max_tokens" value="{{ p.max_tokens }}" placeholder="8192">
-      <label>Timeout (s)</label><input name="timeout_s" value="{{ p.timeout_s }}" placeholder="600">
-      <span></span>
-      <div>
-        <button class="btn btn-primary">{{ m.icon("save") }} Save endpoint</button>
-      </div>
-    </form>
-    </div>
-    {% else %}
-    <p class="muted">No LLM endpoints configured yet.</p>
-    {% endfor %}
 
-    <hr style="margin-top: 24px;">
-    <h3 style="margin-bottom: 16px;">Add new endpoint</h3>
-    <form method="post" action="/ui/settings/llm" class="form-grid">
-      {{ m.csrf_field() }}
-      <label>Endpoint name</label><input name="name" required pattern="[a-z0-9][a-z0-9_\-]{0,31}" placeholder="e.g. pc">
-      <label>Base URL</label><input name="base_url" required placeholder="http://host:1234/v1">
-      <span></span>
-      <div>
-        <button class="btn btn-primary">{{ m.icon("plus") }} Add endpoint</button>
-      </div>
-    </form>
-  </section>
-
-  <section id="budgets" class="card">
-    <div class="card-head">
-      <h2>{{ m.icon("settings") }} Budgets & Escalation</h2>
+    <div class="sec-label">Cookie refresh</div>
+    <div class="set" id="cookies" role="group" aria-label="Cookie refresh settings">
+      {% set ri_val = cookies.refresh_interval or cookies.env_interval or "off" %}
+      <button type="button" class="srow wide" data-row="refresh_interval" data-sec="Cookie refresh" data-title="Refresh interval" data-form="form-cookies" aria-selected="false">
+        <span class="srow-name cut" title="Refresh interval">Refresh interval</span>
+        <span class="srow-val cut" title="{{ ri_val }}">{{ ri_val }}</span>
+      </button>
+      {% set rid_val = cookies.refresh_idle_days if cookies.refresh_idle_days != "" else cookies.env_idle %}
+      <button type="button" class="srow wide" data-row="refresh_idle_days" data-sec="Cookie refresh" data-title="Idle days" data-form="form-cookies" aria-selected="false">
+        <span class="srow-name cut" title="Idle days">Idle days</span>
+        <span class="srow-val cut" title="{{ rid_val }}">{{ rid_val }}</span>
+      </button>
+      {% set rto_val = cookies.refresh_timeout or "60s" %}
+      <button type="button" class="srow wide" data-row="refresh_timeout" data-sec="Cookie refresh" data-title="Solve timeout" data-form="form-cookies" aria-selected="false">
+        <span class="srow-name cut" title="Solve timeout">Solve timeout</span>
+        <span class="srow-val cut" title="{{ rto_val }}">{{ rto_val }}</span>
+      </button>
     </div>
-    <form method="post" action="/ui/settings/budgets" class="form-grid">
-      {{ m.csrf_field() }}
-      <label>Healer active</label>
-      <div class="checks">
-        <label><input type="checkbox" name="enabled"{% if cfg.healer.enabled %} checked{% endif %}> Enable automated healing loop</label>
-      </div>
-      <label>Auto attempts (0-2)</label><input name="auto_attempts" value="{{ cfg.escalation.auto_attempts }}">
-      <label>Heal rounds</label><input name="heal_rounds" value="{{ cfg.escalation.heal_rounds }}">
-      <label>Heal windows</label><input name="heal_windows" value="{{ dur.heal_windows }}" placeholder="5m, 30m, 2h">
-      <label>Agent tier</label>
-      <div class="checks">
-        <label><input type="checkbox" name="agent_tier"{% if cfg.escalation.agent_tier %} checked{% endif %}> Escalate to agentic repair</label>
-      </div>
-      <label>Agent wait</label><input name="agent_wait" value="{{ dur.agent_wait }}">
-      <label>Manual notify</label>
-      <div class="checks">
-        {% for c in ["discord", "webhook"] %}
-        <label><input type="checkbox" name="manual_notify" value="{{ c }}"{% if c in cfg.escalation.manual.notify %} checked{% endif %}> {{ c }}</label>
-        {% endfor %}
-      </div>
-      <label>Hold requests</label>
-      <div class="checks">
-        <label><input type="checkbox" name="hold_requests"{% if cfg.escalation.manual.hold_requests %} checked{% endif %}> Pause client requests during manual solve</label>
-      </div>
-      <label>Daily rounds max</label><input name="daily_rounds" value="{{ cfg.healer.daily_rounds }}">
-      <label>Traces kept</label><input name="trace_keep" value="{{ cfg.healer.trace_keep }}">
-      <label>Poll interval</label><input name="poll_s" value="{{ dur.poll_s }}" placeholder="{{ dur.defaults.poll_s }}">
-      <label>LLM wait timeout</label><input name="llm_wait_s" value="{{ dur.llm_wait_s }}" placeholder="{{ dur.defaults.llm_wait_s }}">
-      <label>Give up after</label><input name="give_up_after" value="{{ dur.give_up_after }}" placeholder="{{ dur.defaults.give_up_after }}">
-      <label>Replay timeout</label><input name="replay_timeout_s" value="{{ dur.replay_timeout_s }}" placeholder="{{ dur.defaults.replay_timeout_s }}">
-      <label>Cross-replay max</label><input name="cross_replay_max" value="{{ cfg.healer.cross_replay_max }}">
-      <label>Auto-promote</label>
-      <div class="checks">
-        <label><input type="checkbox" name="auto_promote"{% if cfg.healer.auto_promote %} checked{% endif %}> Promote candidates after enough passing replays</label>
-      </div>
-      <label>Auto-promote after</label><input name="auto_promote_after" value="{{ cfg.healer.auto_promote_after }}">
-      <label>Confirm interval</label><input name="confirm_interval_s" value="{{ dur.confirm_interval_s }}" placeholder="{{ dur.defaults.confirm_interval_s }}">
-      <span></span>
-      <div>
-        <button class="btn btn-primary">{{ m.icon("save") }} Save budgets</button>
-      </div>
-    </form>
-    <p class="muted" style="margin-top: 14px; font-size: 0.8125rem;">Per-domain escalation overrides can be configured directly in Raw YAML below.</p>
-  </section>
 
-  <section id="cookies" class="card">
-    <div class="card-head">
-      <h2>{{ m.icon("settings") }} Cookie refresh</h2>
+    <div class="sec-label">Dashboard</div>
+    <div class="set" id="dashboard" role="group" aria-label="Dashboard settings">
+      {% set hud_val = "off" if (hud == 0 or hud == "0") else (hud ~ " days") %}
+      <button type="button" class="srow wide" data-row="hide_unused_days" data-sec="Dashboard" data-title="Hide unused after" data-form="form-ui" aria-selected="false">
+        <span class="srow-name cut" title="Hide unused after">Hide unused after</span>
+        <span class="srow-val cut" title="{{ hud_val }}">{{ hud_val }}</span>
+      </button>
     </div>
-    <form method="post" action="/ui/settings/cookies" class="form-grid">
-      {{ m.csrf_field() }}
-      <label>Refresh interval</label>
-      <div>
-        <input name="refresh_interval" value="{{ cookies.refresh_interval }}" placeholder="{{ cookies.env_interval or 'off' }}">
-        <div class="hint">6h, 90m, 0 = off; empty uses the environment value</div>
-      </div>
-      <label>Idle days</label><input name="refresh_idle_days" value="{{ cookies.refresh_idle_days }}" placeholder="{{ cookies.env_idle }}">
-      <label>Solve timeout</label>
-      <div>
-        <input name="refresh_timeout" value="{{ cookies.refresh_timeout }}" placeholder="60s">
-        <div class="hint">Time limit for one background re-solve (90s, 2m; minimum 10s)</div>
-      </div>
-      <span></span>
-      <div>
-        <button class="btn btn-primary">{{ m.icon("save") }} Save cookie settings</button>
-      </div>
-    </form>
-  </section>
 
-  <section id="dashboard" class="card">
-    <div class="card-head">
-      <h2>{{ m.icon("settings") }} Dashboard</h2>
+    <div class="sec-label">Solver</div>
+    <div class="set" id="solver" role="group" aria-label="Solver settings">
+      {% set db_val = (solver.default_backend or solver.env_backend)|backend_label %}
+      <button type="button" class="srow wide" data-row="default_backend" data-sec="Solver" data-title="Default backend" data-form="form-solver" aria-selected="false">
+        <span class="srow-name cut" title="Default backend">Default backend</span>
+        <span class="srow-val cut" title="{{ db_val }}">{{ db_val }}</span>
+      </button>
+      {% set bo_val = shown|map('backend_label')|join(', ') %}
+      <button type="button" class="srow wide" data-row="backend_order" data-sec="Solver" data-title="Backend switch order" data-form="form-solver" aria-selected="false">
+        <span class="srow-name cut" title="Backend switch order">Backend switch order</span>
+        <span class="srow-val cut" title="{{ bo_val }}">{{ bo_val }}</span>
+      </button>
+      <button type="button" class="srow wide" data-row="locale" data-sec="Solver" data-title="Browser language" data-form="form-solver" aria-selected="false">
+        <span class="srow-name cut" title="Browser language">Browser language</span>
+        <span class="srow-val cut" title="{{ solver.locale or 'auto' }}">{{ solver.locale or "auto" }}</span>
+      </button>
+      {% set gpu_val = "unknown" if worker_info is none else ("off" if worker_info.gpu_mode == "off" else (("active · " ~ worker_info.gpu_device.split('/')[-1]) if (worker_info.gpu_active and worker_info.gpu_device) else ("active" if worker_info.gpu_active else "none"))) %}
+      <button type="button" class="srow wide is-readonly" data-row="gpu" data-sec="Solver" data-title="GPU" data-readonly="1" aria-selected="false">
+        <span class="srow-name cut" title="GPU">GPU</span>
+        <span class="srow-val cut" title="{{ gpu_val }}">{{ gpu_val }}</span>
+      </button>
+      <button type="button" class="srow wide" data-row="webgl" data-sec="Solver" data-title="Allow WebGL in Camoucat" data-form="form-solver" aria-selected="false">
+        <span class="srow-name cut" title="Allow WebGL in Camoucat">Allow WebGL in Camoucat</span>
+        <span class="srow-val cut">{{ "on" if solver.webgl else "off" }}</span>
+      </button>
     </div>
-    <form method="post" action="/ui/settings/ui" class="form-grid">
-      {{ m.csrf_field() }}
-      <label>Hide unused after (days)</label>
-      <div>
-        <input type="number" name="hide_unused_days" min="0" max="365" value="{{ ui.hide_unused_days }}" placeholder="{{ ui.default }}">
-        <div class="hint">Hide domains on the Overview that had no requests for this many days. 0 shows all. Plugins, cookies and stats are kept.</div>
-      </div>
-      <span></span>
-      <div>
-        <button class="btn btn-primary">{{ m.icon("save") }} Save dashboard settings</button>
-      </div>
-    </form>
-  </section>
 
-  <section id="solver" class="card">
-    <div class="card-head">
-      <h2>{{ m.icon("settings") }} Solver</h2>
-    </div>
-    <form method="post" action="/ui/settings/solver" class="form-grid">
-      {{ m.csrf_field() }}
-      <label>Default backend</label>
-      <div>
-        <select name="default_backend">
-          <option value=""{% if not solver.default_backend %} selected{% endif %}>use environment ({{ solver.env_backend|backend_label }})</option>
-          {% for b in solver.backends %}<option value="{{ b }}"{% if solver.default_backend == b %} selected{% endif %}>{{ b|backend_label }}</option>{% endfor %}
-        </select>
-        <div class="hint">Browser engine for automated solves whose plugin sets no backend of its own (a plugin's own backend always wins)</div>
-      </div>
-      <label>Backend switch order</label>
-      <div>
-        {% set shown = solver.backend_order or solver.backends %}
-        {% for n in range(3) %}<input type="hidden" name="order_{{ n + 1 }}" value="{{ shown[n] if shown[n] is defined else '' }}">{% endfor %}
-        <div id="order-pills" data-all="{{ solver.backends|join(',') }}" data-order="{{ shown|join(',') }}" data-sprite="/ui/static/vendor/lucide/sprite.svg?v={{ asset_v }}">
-          <div class="order-pills"></div>
-          <div class="order-spare"></div>
-        </div>
-        <div class="hint">Drag a backend, or use its arrows, to change the order; the cross takes it out and the dashed buttons add one back. The healer switches a failing plugin to the next one; manual solve offers them in this order (never obscura, it has no live view).</div>
-        <script src="/ui/static/js/backend-order.js?v={{ asset_v }}" defer></script>
-      </div>
-      <label>Browser language</label>
-      <div>
-        <input name="locale" value="{{ solver.locale }}" placeholder="empty = worker setting / exit country's main language">
-        <div class="hint">e.g. en-US; applies to every backend; a browser picks it up on its next launch (busy browsers with an open session or manual solve keep their language until they are free)</div>
-      </div>
-      <label>GPU</label>
-      <div>
-        <div class="gpu-status">
-          {% if worker_info is none %}
-          <span class="badge badge-off">unknown</span>
-          <span class="muted">worker not reachable</span>
-          {% elif worker_info.gpu_mode == "off" %}
-          <span class="badge badge-off">off</span>
-          <span class="muted"><code>MENDARR_GPU=off</code></span>
-          {% elif worker_info.gpu_active %}
-          <span class="badge badge-active">active</span>
-          {% if worker_info.gpu_device %}<code>{{ worker_info.gpu_device }}</code>{% else %}<span>forced on</span>{% endif %}
-          {% else %}
-          <span class="badge badge-off">none</span>
-          <span class="muted">WebGL runs in software</span>
-          {% endif %}
-        </div>
-        {% if worker_info is not none and worker_info.gpu_mode != "off" and worker_info.gpu_active %}
-        <div class="gpu-renderer">
-          {% if worker_info.gpu_renderer %}<code>{{ worker_info.gpu_renderer }}</code>{% else %}<span class="muted">renderer shown after patchright's first launch</span>{% endif %}
-        </div>
+    <div class="sec-label">Browser backends</div>
+    <div class="set" id="backends" role="group" aria-label="Browser backends settings" data-backends-url="/ui/settings/backends.json" data-sprite="/ui/static/vendor/lucide/sprite.svg?v={{ asset_v }}">
+      <button type="button" class="srow wide" data-row="backends_auto" data-sec="Browser backends" data-title="Auto update &amp; pre-releases" data-form="form-backends-prereleases" aria-selected="false">
+        <span class="srow-name cut" title="Auto update &amp; pre-releases">Auto update &amp; pre-releases</span>
+        <span class="srow-val cut" data-backends-auto>{% if bv is none %}Not checked yet{% else %}Auto update: {{ "on" if bv.auto_update else "off" }}{% if bv.auto_update and bv.interval_s %} · every {{ (bv.interval_s / 3600)|round(1) }}h{% endif %}{% endif %}</span>
+      </button>
+      {% if bv is not none %}
+      {% for b in bv.backends %}
+      {% set b_label = b.name|backend_label %}
+      {% set is_busy = b.state in ("updating", "checking") %}
+      {% set phase_map = {"downloading": "Downloading…", "extracting": "Extracting…", "smoke test": "Smoke test…", "verifying": "Verifying…", "installing": "Installing…"} %}
+      {% set phase_text = phase_map.get(b.phase, (b.phase[:1]|upper ~ b.phase[1:] ~ "…") if b.phase else "Looking up the release…") %}
+      {% if is_busy and b.progress is not none %}
+        {% set bpct = [[(b.progress * 100)|round|int, 0]|max, 100]|min %}
+        {% set b_bytes = ("%.1f / %.1f MB"|format(b.done_bytes / 1048576, b.total_bytes / 1048576)) if b.total_bytes else ("%d%%"|format(bpct)) %}
+        {% set b_val = b_bytes ~ " · " ~ bpct ~ "%" %}
+      {% elif is_busy %}
+        {% set b_val = phase_text %}
+      {% elif b.state == "failed" %}
+        {% set b_val = "failed" %}
+      {% elif b.state == "pending_restart" %}
+        {% set b_val = "restart pending" %}
+      {% elif b.source == "missing" %}
+        {% set b_val = "not installed" %}
+      {% elif b.source == "custom" %}
+        {% set b_val = "custom mount" %}
+      {% elif b.latest and b.latest != b.installed %}
+        {% set b_val = (b.installed or "unknown") ~ " · update " ~ b.latest %}
+      {% else %}
+        {% set b_val = (b.installed or "unknown") ~ " · up to date" %}
+      {% endif %}
+      <button type="button" class="srow{{ ' fail' if b.state == 'failed' }}" data-row="be_{{ b.name }}" data-sec="Browser backends" data-title="{{ b_label }}" data-no-save="1" data-backend="{{ b.name }}" data-state="{{ b.state }}" data-installed="{{ b.installed or '' }}" aria-selected="false">
+        <span class="srow-name cut" title="{{ b_label }}">{{ b_label }}</span>
+        <span class="srow-val cut" data-backend-val title="{{ b_val }}">{{ b_val }}</span>
+        {% if is_busy %}
+        {% if b.progress is not none %}
+        {% set bpct = [[(b.progress * 100)|round|int, 0]|max, 100]|min %}
+        <span class="srow-prog" data-backend-prog role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ bpct }}" aria-label="{{ b_label }} {{ phase_text }}"><span class="srow-prog-fill" style="display:block;width:{{ bpct }}%"></span></span>
+        {% else %}
+        <span class="srow-prog is-indet" data-backend-prog role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-label="{{ b_label }} {{ phase_text }}"><span class="srow-prog-fill" style="display:block"></span></span>
         {% endif %}
-        <div class="hint">Hardware GPU passed to patchright for WebGL. <a href="https://github.com/krakerz/mendarr#gpu-for-webgl-optional" target="_blank" rel="noopener noreferrer">Setup guide</a></div>
-      </div>
-      <label>WebGL</label>
-      <div>
-        <div class="checks">
-          <label><input type="checkbox" name="webgl"{% if solver.webgl %} checked{% endif %}> Allow WebGL in Camoucat</label>
-        </div>
-        <div class="hint">Off (recommended): Camoucat draws WebGL in software even with a GPU, and Cloudflare keeps re-showing its challenge to a software renderer. A site that needs WebGL: use patchright with a GPU, or turn WebGL on in that site's <strong>Browser</strong> card on its plugin page.</div>
-      </div>
-      <span></span>
-      <div>
-        <button class="btn btn-primary">{{ m.icon("save") }} Save solver settings</button>
-      </div>
-    </form>
-  </section>
-
-  <section id="updates" class="card">
-    <div class="card-head">
-      <h2>{{ m.icon("circle-arrow-up") }} Updates</h2>
+        {% endif %}
+      </button>
+      <button type="button" class="more" data-gear="be_{{ b.name }}" data-sec="Browser backends" data-title="{{ b_label }}" data-no-save="1" data-backend-gear="{{ b.name }}" aria-pressed="false" aria-label="More options for {{ b_label }}" title="More options for {{ b_label }}">{{ m.glyph("gear") }}</button>
+      {% endfor %}
+      {% endif %}
+      {% set any_pending = bv and (bv.backends | selectattr('state', 'equalto', 'pending_restart') | list | length > 0) %}
+      <button type="button" class="srow wide" data-row="backends_actions" data-sec="Browser backends" data-title="Check &amp; restart worker" data-no-save="1" data-backends-actions-row aria-selected="false">
+        <span class="srow-name cut" title="Check &amp; restart worker">Check &amp; restart worker</span>
+        <span class="srow-val cut" data-backends-actions-val>{{ "restart pending" if any_pending else "check now" }}</span>
+      </button>
     </div>
-    <form method="post" action="/ui/settings/updates" class="form-grid">
-      {{ m.csrf_field() }}
-      <label>Check for updates</label>
-      <div class="checks">
-        <label><input type="checkbox" name="check"{% if updates.enabled %} checked{% endif %}> Ask GitHub for the latest published release (sends your public IP to GitHub once per interval)</label>
+
+    <div class="sec-label">Updates</div>
+    <div class="set" id="updates" role="group" aria-label="Updates settings">
+      <button type="button" class="srow wide" data-row="updates_check" data-sec="Updates" data-title="Check for updates" data-form="form-updates" aria-selected="false">
+        <span class="srow-name cut" title="Check for updates">Check for updates</span>
+        <span class="srow-val cut">{{ "on" if updates.enabled else "off" }}</span>
+      </button>
+      {% set ui_val = updates.interval or updates.env_interval or "24h" %}
+      <button type="button" class="srow wide" data-row="updates_interval" data-sec="Updates" data-title="Check interval" data-form="form-updates" aria-selected="false">
+        <span class="srow-name cut" title="Check interval">Check interval</span>
+        <span class="srow-val cut" title="{{ ui_val }}">{{ ui_val }}</span>
+      </button>
+      {% set uv_val = (uv.current ~ " · update " ~ uv.latest) if uv.status == "update" else ((uv.current ~ " · up to date") if uv.status == "current" else ("error" if uv.status == "error" else "not checked")) %}
+      <button type="button" class="srow wide{{ ' fail' if uv.status == 'error' }}" data-row="updates_status" data-sec="Updates" data-title="Release status" data-no-save="1" aria-selected="false">
+        <span class="srow-name cut" title="Release status">Release status</span>
+        <span class="srow-val cut" title="{{ uv_val }}">{{ uv_val }}</span>
+      </button>
+    </div>
+
+    <div class="sec-label">Notifications</div>
+    <div class="set" id="notify" role="group" aria-label="Notifications settings">
+      <button type="button" class="srow" data-row="discord_webhook" data-sec="Notifications" data-title="Discord webhook" data-form="form-notify" aria-selected="false">
+        <span class="srow-name cut" title="Discord webhook">Discord webhook</span>
+        <span class="srow-val cut" title="{{ secrets.discord }}">{{ secrets.discord }}</span>
+      </button>
+      <button type="button" class="more" data-gear="discord_webhook" data-sec="Notifications" data-title="Discord webhook" data-form="form-notify" aria-pressed="false" aria-label="More options for Discord webhook" title="More options for Discord webhook">{{ m.glyph("gear") }}</button>
+      <button type="button" class="srow" data-row="generic_webhook" data-sec="Notifications" data-title="Generic webhook" data-form="form-notify" aria-selected="false">
+        <span class="srow-name cut" title="Generic webhook">Generic webhook</span>
+        <span class="srow-val cut" title="{{ secrets.webhook }}">{{ secrets.webhook }}</span>
+      </button>
+      <button type="button" class="more" data-gear="generic_webhook" data-sec="Notifications" data-title="Generic webhook" data-form="form-notify" aria-pressed="false" aria-label="More options for Generic webhook" title="More options for Generic webhook">{{ m.glyph("gear") }}</button>
+      {% set ev_ns = namespace(count=0) %}{% for e in events %}{% if cfg.notify.events[e] %}{% set ev_ns.count = ev_ns.count + 1 %}{% endif %}{% endfor %}
+      <button type="button" class="srow wide" data-row="notify_events" data-sec="Notifications" data-title="Trigger events" data-form="form-notify" aria-selected="false">
+        <span class="srow-name cut" title="Trigger events">Trigger events</span>
+        <span class="srow-val cut">{{ ev_ns.count }} enabled</span>
+      </button>
+      <button type="button" class="srow wide" data-row="notify_timeout" data-sec="Notifications" data-title="HTTP timeout" data-form="form-notify" aria-selected="false">
+        <span class="srow-name cut" title="HTTP timeout">HTTP timeout</span>
+        <span class="srow-val cut" title="{{ dur.notify_timeout }}">{{ dur.notify_timeout }}</span>
+      </button>
+      <button type="button" class="srow wide" data-row="notify_test" data-sec="Notifications" data-title="Test notification" data-no-save="1" aria-selected="false">
+        <span class="srow-name cut" title="Test notification">Test notification</span>
+        <span class="srow-val cut">send test</span>
+      </button>
+    </div>
+
+    <div class="sec-label">Raw YAML</div>
+    <div class="set" id="raw" role="group" aria-label="Raw YAML settings">
+      <button type="button" class="srow wide" data-row="raw_yaml" data-sec="Raw YAML" data-title="mendarr.yml" data-form="form-raw" aria-selected="false">
+        <span class="srow-name cut" title="mendarr.yml">mendarr.yml</span>
+        <span class="srow-val cut">open editor</span>
+      </button>
+    </div>
+  </div>
+
+  <aside class="panel" id="settings-panel" aria-label="Edit selected setting">
+    <div class="panel-in">
+      <button type="button" class="back">Back to the list</button>
+      <div class="p-head">
+        <h2 class="p-name cut" id="panel-title">Settings</h2>
+        <div class="p-state" id="panel-sub">Select a setting</div>
       </div>
-      <label>Check interval</label>
-      <div>
-        <input name="interval" value="{{ updates.interval }}" placeholder="{{ updates.env_interval or '24h' }}">
-        <div class="hint">12h, 1d; minimum 1h; empty uses the environment value</div>
-      </div>
-      <span></span>
-      <div>
-        <button class="btn btn-primary">{{ m.icon("save") }} Save update settings</button>
-      </div>
-    </form>
-    {% set v = updates.view %}
-    <div class="subcard">
-      <div class="row" style="justify-content: space-between;">
-        <div>
-          <div style="font-weight: 500; font-size: 0.875rem;">
-            {% if v.status == "update" %}New version {{ v.latest }} available (this is {{ v.current }})
-            {% elif v.status == "current" %}Up to date ({{ v.current }}; latest release {{ v.latest }})
-            {% elif v.status == "error" %}Error: {{ v.error }}
-            {% else %}Not checked yet{% endif %}
+
+      <div class="panel-body" id="panel-body">
+        {# --- Dashboard user (read-only env rows) --- #}
+        <div class="pfield" data-row="ui_user" hidden>
+          <p class="ed-desc">Dashboard sign-in credentials are kept out of mendarr.yml to prevent plain-text exposure.</p>
+          <dl class="p-facts">
+            <dt>Current value</dt><dd title="{{ env.ui_user or user or 'not set' }}">{{ env.ui_user or user or "not set" }}</dd>
+            <dt>Source</dt><dd>env</dd>
+          </dl>
+          <div class="p-heal">
+            <div class="p-heal-title">Read-only</div>
+            <p class="p-heal-body">Set by <span class="num">{{ env_vars.ui_user }}</span> and <span class="num">{{ env_vars.ui_password }}</span>; restart to change.</p>
           </div>
-          <div class="muted" style="font-size: 0.8125rem;">Last check: {{ v.last_check_at|ts }}{% if v.latest %} · latest found: {{ v.latest }}{% endif %}{% if v.url %} · <a href="{{ v.url }}" target="_blank" rel="noopener noreferrer">release notes</a>{% endif %}</div>
         </div>
-        <form method="post" action="/ui/settings/updates/check">
-          {{ m.csrf_field() }}
-          <button class="btn btn-sm"{% if not v.enabled %} disabled{% endif %}>{{ m.icon("refresh-cw") }} Check now</button>
-        </form>
-      </div>
-    </div>
-  </section>
 
-  <section id="backends" class="card" data-backends-url="/ui/settings/backends.json" data-sprite="/ui/static/vendor/lucide/sprite.svg?v={{ asset_v }}">
-    <div class="card-head">
-      <h2>{{ m.icon("circle-arrow-up") }} Browser backends</h2>
-      <span class="badge badge-warn backends-worker-notice" data-worker-notice hidden role="status" aria-live="polite">Worker restarting…</span>
-    </div>
-    {% set bv = backends_view %}
-    <div class="card-sub-row">
-      <div>
-        <div class="backends-status">
-          <span data-backends-auto style="font-weight: 500; font-size: 0.875rem;">{% if bv is none %}Not checked yet{% else %}Auto update: {{ "on" if bv.auto_update else "off" }}{% endif %}</span>
-          <form method="post" action="/ui/settings/backends/check">
+        <div class="pfield" data-row="public_url" hidden>
+          <p class="ed-desc">Base URL used in notification links and webhook payloads.</p>
+          <dl class="p-facts">
+            <dt>Current value</dt><dd title="{{ env.public_url or 'not set' }}">{{ env.public_url or "not set" }}</dd>
+            <dt>Source</dt><dd>env</dd>
+          </dl>
+          <div class="p-heal">
+            <div class="p-heal-title">Read-only</div>
+            <p class="p-heal-body">Set by the environment variable <span class="num">{{ env_vars.public_url }}</span>; restart to change.</p>
+          </div>
+        </div>
+
+        <div class="pfield" data-row="data_dir" hidden>
+          <p class="ed-desc">Directory containing mendarr.yml, SQLite state, plugins and traces.</p>
+          <dl class="p-facts">
+            <dt>Current value</dt><dd title="{{ env.data_dir }}">{{ env.data_dir }}</dd>
+            <dt>Config file</dt><dd title="{{ path }}">{{ path }}</dd>
+            <dt>Source</dt><dd>env</dd>
+          </dl>
+          <div class="p-heal">
+            <div class="p-heal-title">Read-only</div>
+            <p class="p-heal-body">Set by the environment variable <span class="num">{{ env_vars.data_dir }}</span>; restart to change.</p>
+          </div>
+        </div>
+
+        {# --- LLM endpoints --- #}
+        <form id="form-llm-order" class="panel-form" method="post" action="/ui/settings/llm-order" hidden>
+          {{ m.csrf_field() }}
+          <div class="pfield" data-row="llm_order" hidden>
+            <p class="ed-desc">Comma-separated profile names tried in order when the healer requests an LLM patch.</p>
+            <div class="ed-group">
+              <label class="ed-label" for="order">Execution priority order</label>
+              <input class="ed-input" id="order" name="order" value="{{ order }}" placeholder="pc, laptop, openrouter" data-sync-row="llm_order">
+            </div>
+          </div>
+        </form>
+
+        {% for p in profiles %}
+        {% set p_fail = p.status and p.status.state not in ('ok', 'on', 'active') %}
+        <form id="form-llm-{{ p.name }}" class="panel-form" method="post" action="/ui/settings/llm/{{ p.name }}" hidden>
+          {{ m.csrf_field() }}
+          <div class="pfield" data-row="llm_{{ p.name }}" hidden>
+            <p class="ed-desc">OpenAI-compatible endpoint{% if p.rank %} tried {{ p.rank }}{{ ['st','nd','rd'][p.rank - 1] if p.rank < 4 else 'th' }} in priority order{% else %} (not in priority order){% endif %}.</p>
+            <div class="p-heal{{ ' fail' if p_fail }}" data-llm-check-box="{{ p.name }}">
+              <div class="p-heal-title">Connection check</div>
+              <div id="check-{{ p.name }}" class="endpoint-status" aria-live="polite" data-llm-check="{{ p.name }}">
+                {% if p.status %}{% set status = p.status %}{% include "_settings_check.html" %}{% else %}<span class="muted">Not tested yet</span>{% endif %}
+              </div>
+            </div>
+            <div class="ed-group">
+              <label class="ed-label" for="llm-url-{{ p.name }}">Base URL</label>
+              <input class="ed-input" id="llm-url-{{ p.name }}" name="base_url" value="{{ p.base_url }}" required>
+            </div>
+            <div class="ed-group">
+              <label class="ed-label" for="model-{{ p.name }}">Model</label>
+              {% include "_settings_model.html" %}
+            </div>
+            <div class="ed-group">
+              <label class="ed-label" for="llm-key-{{ p.name }}">API key</label>
+              <input class="ed-input" id="llm-key-{{ p.name }}" type="password" name="api_key" autocomplete="new-password" placeholder="{{ p.secret }}">
+            </div>
+            <button type="button" class="btn btn-full" hx-post="/ui/settings/llm/{{ p.name }}/check" hx-target="#check-{{ p.name }}" hx-indicator="#check-{{ p.name }}">Test connection</button>
+          </div>
+          <div class="pfield" data-gear="llm_{{ p.name }}" hidden>
+            <p class="ed-desc">Advanced request and model options for <span class="num">{{ p.name }}</span>.</p>
+            <div class="ed-group">
+              <span class="ed-label">Vision (screenshot inspection)</span>
+              <input type="checkbox" class="sr-only" name="vision"{% if p.vision %} checked{% endif %}>
+              <div class="pick opts-2" role="group" aria-label="Vision (screenshot inspection)" data-bool-for="vision">
+                <button type="button" data-choice="on" aria-pressed="{{ 'true' if p.vision else 'false' }}">{{ m.glyph("on") }}<span>On</span></button>
+                <button type="button" data-choice="off" aria-pressed="{{ 'false' if p.vision else 'true' }}">{{ m.glyph("off") }}<span>Off</span></button>
+              </div>
+            </div>
+            <div class="ed-group">
+              <label class="ed-label" for="llm-reasoning-{{ p.name }}">Reasoning effort</label>
+              <input class="ed-input" id="llm-reasoning-{{ p.name }}" name="reasoning_effort" value="{{ p.reasoning_effort }}" placeholder="default">
+            </div>
+            <div class="ed-group">
+              <label class="ed-label" for="extra-{{ p.name }}">Extra request JSON</label>
+              <textarea class="ed-textarea" id="extra-{{ p.name }}" name="extra_body" rows="3" spellcheck="false" placeholder="optional JSON object">{{ p.extra_body }}</textarea>
+              <p class="ed-hint">Merged into every request, e.g. <code>{"chat_template_kwargs": {"enable_thinking": false}}</code> to turn thinking off on Qwen3 / vLLM / NIM.</p>
+            </div>
+            <div class="ed-group">
+              <label class="ed-label" for="llm-max-{{ p.name }}">Max tokens</label>
+              <input class="ed-input" id="llm-max-{{ p.name }}" name="max_tokens" value="{{ p.max_tokens }}" placeholder="8192">
+            </div>
+            <div class="ed-group">
+              <label class="ed-label" for="llm-to-{{ p.name }}">Timeout (s)</label>
+              <input class="ed-input" id="llm-to-{{ p.name }}" name="timeout_s" value="{{ p.timeout_s }}" placeholder="600">
+            </div>
+            <div class="ed-group">
+              <input type="checkbox" class="sr-only" name="clear_api_key">
+              <div class="pick pick-stack" role="group" aria-label="Clear saved API key" data-toggle-for="clear_api_key">
+                <button type="button" aria-pressed="false">{{ m.glyph("check") }}<span>Clear saved API key</span></button>
+              </div>
+            </div>
+          </div>
+        </form>
+        <div class="pfield" data-gear="llm_{{ p.name }}" hidden>
+          <form method="post" action="/ui/settings/llm/{{ p.name }}/delete" onsubmit="return confirm('Delete endpoint {{ p.name|e }}?')">
             {{ m.csrf_field() }}
-            <button class="btn btn-sm">{{ m.icon("refresh-cw") }} Check now</button>
+            <button type="submit" class="btn btn-danger btn-full" title="Delete endpoint {{ p.name }}" aria-label="Delete endpoint {{ p.name }}">Delete endpoint</button>
           </form>
         </div>
-        <div class="muted" style="font-size: 0.8125rem;">Manages modular browser backends (<code>obscura</code>, <code>camoucat</code>, <code>patchright</code>) stored under <code>/data/backends</code> on the worker, plus optional user-mounted <code>/data/backends/&lt;name&gt;/custom/</code> builds. Auto update is set on the worker (MENDARR_BACKEND_AUTO_UPDATE){% if bv and bv.auto_update and bv.interval_s %}, every {{ (bv.interval_s / 3600)|round(1) }}h{% endif %}.</div>
-      </div>
-    </div>
-    <form method="post" action="/ui/settings/backends/prereleases" class="form-grid" style="margin-bottom: 12px;">
-      {{ m.csrf_field() }}
-      <label>Pre-releases</label>
-      <div class="checks">
-        {% for name in ["obscura", "camoufox", "patchright"] %}
-        <label><input type="checkbox" name="prerelease_{{ name }}"{% if backend_prereleases.get(name) %} checked{% endif %}> {{ name|backend_label }}</label>
         {% endfor %}
-        <button class="btn btn-sm">{{ m.icon("save") }} Save</button>
-      </div>
-    </form>
-    <div data-backends-table-slot>
-    {% if bv is not none %}
-    <div class="table-wrap" style="width: 100%;">
-    <table class="data backends-table" style="width: 100%;">
-      <thead><tr><th>Backend</th><th>Component</th><th>Installed</th><th>Latest</th><th>State</th><th>Last check</th><th class="num">Actions</th></tr></thead>
-      <tbody>
+
+        <form id="form-llm-add" class="panel-form" method="post" action="/ui/settings/llm" hidden>
+          {{ m.csrf_field() }}
+          <div class="pfield" data-row="llm_add" hidden>
+            <p class="ed-desc">Register another OpenAI-compatible LLM endpoint for healer fallback.</p>
+            <div class="ed-group">
+              <label class="ed-label" for="llm-add-name">Endpoint name</label>
+              <input class="ed-input" id="llm-add-name" name="name" required pattern="[a-z0-9][a-z0-9_\-]{0,31}" placeholder="e.g. pc">
+            </div>
+            <div class="ed-group">
+              <label class="ed-label" for="llm-add-url">Base URL</label>
+              <input class="ed-input" id="llm-add-url" name="base_url" required placeholder="http://host:1234/v1">
+            </div>
+          </div>
+        </form>
+
+        {# --- Healer (Budgets & Escalation) --- #}
+        <form id="form-budgets" class="panel-form" method="post" action="/ui/settings/budgets" hidden>
+          {{ m.csrf_field() }}
+          <div class="pfield" data-row="healer_enabled" hidden>
+            <p class="ed-desc">Enable the automated self-healing loop when a domain plugin fails repeatedly.</p>
+            <div class="ed-group">
+              <span class="ed-label">State</span>
+              <input type="checkbox" class="sr-only" name="enabled"{% if cfg.healer.enabled %} checked{% endif %} data-sync-row="healer_enabled">
+              <div class="pick opts-2" role="group" aria-label="Healer active" data-bool-for="enabled">
+                <button type="button" data-choice="on" aria-pressed="{{ 'true' if cfg.healer.enabled else 'false' }}">{{ m.glyph("on") }}<span>On</span></button>
+                <button type="button" data-choice="off" aria-pressed="{{ 'false' if cfg.healer.enabled else 'true' }}">{{ m.glyph("off") }}<span>Off</span></button>
+              </div>
+            </div>
+            {% if not env.healer_enabled %}
+            <div class="p-heal">
+              <div class="p-heal-title">Disabled by environment</div>
+              <p class="p-heal-body"><span class="num">{{ env_vars.healer_enabled }}</span> is off; the healer loop will not start until that variable is enabled.</p>
+            </div>
+            {% endif %}
+          </div>
+
+          <div class="pfield" data-row="mended_window" hidden>
+            <p class="ed-desc">How long a domain stays marked as mended on Overview after self-healing promotes a fix or cross-site copy.</p>
+            <div class="ed-group">
+              <label class="ed-label" for="ed-mended-window">Value</label>
+              <input class="ed-input" id="ed-mended-window" name="mended_window" value="{{ dur.mended_window }}" placeholder="{{ dur.defaults.mended_window }}" data-sync-row="mended_window" data-sync-fallback="{{ dur.defaults.mended_window }}">
+            </div>
+          </div>
+
+          <div class="pfield" data-row="auto_attempts" hidden>
+            <p class="ed-desc">Automatic solve retries (0–2) before opening a healer incident.</p>
+            <div class="ed-group">
+              <label class="ed-label" for="ed-auto-attempts">Auto attempts (0–2)</label>
+              <input class="ed-input" id="ed-auto-attempts" name="auto_attempts" value="{{ cfg.escalation.auto_attempts }}" data-sync-row="auto_attempts">
+            </div>
+          </div>
+
+          <div class="pfield" data-row="heal_rounds" hidden>
+            <p class="ed-desc">Maximum LLM patch-and-replay cycles per incident before escalating.</p>
+            <div class="ed-group">
+              <label class="ed-label" for="ed-heal-rounds">Heal rounds</label>
+              <input class="ed-input" id="ed-heal-rounds" name="heal_rounds" value="{{ cfg.escalation.heal_rounds }}" data-sync-row="heal_rounds">
+            </div>
+          </div>
+
+          <div class="pfield" data-row="heal_windows" hidden>
+            <p class="ed-desc">Backoff delays between retry windows when an incident stays open.</p>
+            <div class="ed-group">
+              <label class="ed-label" for="ed-heal-windows">Heal windows</label>
+              <input class="ed-input" id="ed-heal-windows" name="heal_windows" value="{{ dur.heal_windows }}" placeholder="5m, 30m, 2h" data-sync-row="heal_windows">
+              <p class="ed-hint">Per-domain escalation overrides can be configured directly in Raw YAML.</p>
+            </div>
+          </div>
+
+          <div class="pfield" data-row="agent_tier" hidden>
+            <p class="ed-desc">Escalate unresolved incidents to agentic multi-step repair.</p>
+            <div class="ed-group">
+              <span class="ed-label">State</span>
+              <input type="checkbox" class="sr-only" name="agent_tier"{% if cfg.escalation.agent_tier %} checked{% endif %} data-sync-row="agent_tier">
+              <div class="pick opts-2" role="group" aria-label="Agent tier" data-bool-for="agent_tier">
+                <button type="button" data-choice="on" aria-pressed="{{ 'true' if cfg.escalation.agent_tier else 'false' }}">{{ m.glyph("on") }}<span>On</span></button>
+                <button type="button" data-choice="off" aria-pressed="{{ 'false' if cfg.escalation.agent_tier else 'true' }}">{{ m.glyph("off") }}<span>Off</span></button>
+              </div>
+            </div>
+          </div>
+
+          <div class="pfield" data-row="agent_wait" hidden>
+            <p class="ed-desc">Time to wait for an agentic repair result before falling back to manual notify.</p>
+            <div class="ed-group">
+              <label class="ed-label" for="ed-agent-wait">Agent wait</label>
+              <input class="ed-input" id="ed-agent-wait" name="agent_wait" value="{{ dur.agent_wait }}" data-sync-row="agent_wait">
+            </div>
+          </div>
+
+          <div class="pfield" data-row="manual_notify" hidden>
+            <p class="ed-desc">Channels notified when an incident requires a manual solve.</p>
+            <div class="ed-group">
+              <span class="ed-label">Enabled</span>
+              <div class="pick pick-stack" role="group" aria-label="Manual notify">
+                {% for c in ["discord", "webhook"] %}
+                <input type="checkbox" class="sr-only" name="manual_notify" value="{{ c }}"{% if c in cfg.escalation.manual.notify %} checked{% endif %} data-sync-list="manual_notify">
+                <button type="button" data-check-toggle="manual_notify:{{ c }}" aria-pressed="{{ 'true' if c in cfg.escalation.manual.notify else 'false' }}">{{ m.glyph("check") }}<span>{{ c }}</span></button>
+                {% endfor %}
+              </div>
+            </div>
+          </div>
+
+          <div class="pfield" data-row="hold_requests" hidden>
+            <p class="ed-desc">Pause incoming client requests while a manual solve is active.</p>
+            <div class="ed-group">
+              <span class="ed-label">State</span>
+              <input type="checkbox" class="sr-only" name="hold_requests"{% if cfg.escalation.manual.hold_requests %} checked{% endif %} data-sync-row="hold_requests">
+              <div class="pick opts-2" role="group" aria-label="Hold requests" data-bool-for="hold_requests">
+                <button type="button" data-choice="on" aria-pressed="{{ 'true' if cfg.escalation.manual.hold_requests else 'false' }}">{{ m.glyph("on") }}<span>On</span></button>
+                <button type="button" data-choice="off" aria-pressed="{{ 'false' if cfg.escalation.manual.hold_requests else 'true' }}">{{ m.glyph("off") }}<span>Off</span></button>
+              </div>
+            </div>
+          </div>
+
+          <div class="pfield" data-row="daily_rounds" hidden>
+            <p class="ed-desc">Maximum healer LLM rounds allowed across all domains in a 24-hour period.</p>
+            <div class="ed-group">
+              <label class="ed-label" for="ed-daily-rounds">Daily rounds max</label>
+              <input class="ed-input" id="ed-daily-rounds" name="daily_rounds" value="{{ cfg.healer.daily_rounds }}" data-sync-row="daily_rounds">
+            </div>
+          </div>
+
+          <div class="pfield" data-row="trace_keep" hidden>
+            <p class="ed-desc">Number of recent failure traces retained on disk per domain.</p>
+            <div class="ed-group">
+              <label class="ed-label" for="ed-trace-keep">Traces kept</label>
+              <input class="ed-input" id="ed-trace-keep" name="trace_keep" value="{{ cfg.healer.trace_keep }}" data-sync-row="trace_keep">
+            </div>
+          </div>
+
+          <div class="pfield" data-row="poll_s" hidden>
+            <p class="ed-desc">How often the healer checks for open incidents and pending replays.</p>
+            <div class="ed-group">
+              <label class="ed-label" for="ed-poll-s">Poll interval</label>
+              <input class="ed-input" id="ed-poll-s" name="poll_s" value="{{ dur.poll_s }}" placeholder="{{ dur.defaults.poll_s }}" data-sync-row="poll_s" data-sync-fallback="{{ dur.defaults.poll_s }}">
+            </div>
+          </div>
+
+          <div class="pfield" data-row="llm_wait_s" hidden>
+            <p class="ed-desc">Maximum time to wait for a single LLM response before trying the next endpoint.</p>
+            <div class="ed-group">
+              <label class="ed-label" for="ed-llm-wait">LLM wait timeout</label>
+              <input class="ed-input" id="ed-llm-wait" name="llm_wait_s" value="{{ dur.llm_wait_s }}" placeholder="{{ dur.defaults.llm_wait_s }}" data-sync-row="llm_wait_s" data-sync-fallback="{{ dur.defaults.llm_wait_s }}">
+            </div>
+          </div>
+
+          <div class="pfield" data-row="give_up_after" hidden>
+            <p class="ed-desc">Age after which an unresolved incident stops retrying automatically.</p>
+            <div class="ed-group">
+              <label class="ed-label" for="ed-give-up">Give up after</label>
+              <input class="ed-input" id="ed-give-up" name="give_up_after" value="{{ dur.give_up_after }}" placeholder="{{ dur.defaults.give_up_after }}" data-sync-row="give_up_after" data-sync-fallback="{{ dur.defaults.give_up_after }}">
+            </div>
+          </div>
+
+          <div class="pfield" data-row="replay_timeout_s" hidden>
+            <p class="ed-desc">Time limit for replaying a candidate plugin against the target domain.</p>
+            <div class="ed-group">
+              <label class="ed-label" for="ed-replay-to">Replay timeout</label>
+              <input class="ed-input" id="ed-replay-to" name="replay_timeout_s" value="{{ dur.replay_timeout_s }}" placeholder="{{ dur.defaults.replay_timeout_s }}" data-sync-row="replay_timeout_s" data-sync-fallback="{{ dur.defaults.replay_timeout_s }}">
+            </div>
+          </div>
+
+          <div class="pfield" data-row="cross_replay_max" hidden>
+            <p class="ed-desc">Maximum number of other domains tested when checking a plugin copy.</p>
+            <div class="ed-group">
+              <label class="ed-label" for="ed-cross-max">Cross-replay max</label>
+              <input class="ed-input" id="ed-cross-max" name="cross_replay_max" value="{{ cfg.healer.cross_replay_max }}" data-sync-row="cross_replay_max">
+            </div>
+          </div>
+
+          <div class="pfield" data-row="auto_promote" hidden>
+            <p class="ed-desc">Promote candidate plugins automatically once enough replays pass.</p>
+            <div class="ed-group">
+              <span class="ed-label">State</span>
+              <input type="checkbox" class="sr-only" name="auto_promote"{% if cfg.healer.auto_promote %} checked{% endif %} data-sync-row="auto_promote">
+              <div class="pick opts-2" role="group" aria-label="Auto-promote" data-bool-for="auto_promote">
+                <button type="button" data-choice="on" aria-pressed="{{ 'true' if cfg.healer.auto_promote else 'false' }}">{{ m.glyph("on") }}<span>On</span></button>
+                <button type="button" data-choice="off" aria-pressed="{{ 'false' if cfg.healer.auto_promote else 'true' }}">{{ m.glyph("off") }}<span>Off</span></button>
+              </div>
+            </div>
+          </div>
+
+          <div class="pfield" data-row="auto_promote_after" hidden>
+            <p class="ed-desc">Consecutive passing replays required before auto-promoting a candidate.</p>
+            <div class="ed-group">
+              <label class="ed-label" for="ed-promote-after">Auto-promote after</label>
+              <input class="ed-input" id="ed-promote-after" name="auto_promote_after" value="{{ cfg.healer.auto_promote_after }}" data-sync-row="auto_promote_after">
+            </div>
+          </div>
+
+          <div class="pfield" data-row="confirm_interval_s" hidden>
+            <p class="ed-desc">Delay between confirmation replays before auto-promotion completes.</p>
+            <div class="ed-group">
+              <label class="ed-label" for="ed-confirm-int">Confirm interval</label>
+              <input class="ed-input" id="ed-confirm-int" name="confirm_interval_s" value="{{ dur.confirm_interval_s }}" placeholder="{{ dur.defaults.confirm_interval_s }}" data-sync-row="confirm_interval_s" data-sync-fallback="{{ dur.defaults.confirm_interval_s }}">
+            </div>
+          </div>
+        </form>
+
+        {# --- Cookie refresh --- #}
+        <form id="form-cookies" class="panel-form" method="post" action="/ui/settings/cookies" hidden>
+          {{ m.csrf_field() }}
+          <div class="pfield" data-row="refresh_interval" hidden>
+            <p class="ed-desc">How often cached domain cookies are refreshed ahead of expiry.</p>
+            <div class="ed-group">
+              <label class="ed-label" for="ed-refresh-int">Refresh interval</label>
+              <input class="ed-input" id="ed-refresh-int" name="refresh_interval" value="{{ cookies.refresh_interval }}" placeholder="{{ cookies.env_interval or 'off' }}" data-sync-row="refresh_interval" data-sync-fallback="{{ cookies.env_interval or 'off' }}">
+              <p class="ed-hint">6h, 90m, 0 = off; empty uses the environment value.</p>
+            </div>
+          </div>
+
+          <div class="pfield" data-row="refresh_idle_days" hidden>
+            <p class="ed-desc">Days without client traffic before background cookie refresh pauses for a domain.</p>
+            <div class="ed-group">
+              <label class="ed-label" for="ed-refresh-idle">Idle days</label>
+              <input class="ed-input" id="ed-refresh-idle" name="refresh_idle_days" value="{{ cookies.refresh_idle_days }}" placeholder="{{ cookies.env_idle }}" data-sync-row="refresh_idle_days" data-sync-fallback="{{ cookies.env_idle }}">
+            </div>
+          </div>
+
+          <div class="pfield" data-row="refresh_timeout" hidden>
+            <p class="ed-desc">Time limit for one background cookie re-solve (90s, 2m; minimum 10s).</p>
+            <div class="ed-group">
+              <label class="ed-label" for="ed-refresh-to">Solve timeout</label>
+              <input class="ed-input" id="ed-refresh-to" name="refresh_timeout" value="{{ cookies.refresh_timeout }}" placeholder="60s" data-sync-row="refresh_timeout" data-sync-fallback="60s">
+            </div>
+          </div>
+        </form>
+
+        {# --- Dashboard --- #}
+        <form id="form-ui" class="panel-form" method="post" action="/ui/settings/ui" hidden>
+          {{ m.csrf_field() }}
+          <div class="pfield" data-row="hide_unused_days" hidden>
+            <p class="ed-desc">Hide domains on Overview with no requests for this many days (0 shows all). Plugins, cookies and stats are kept.</p>
+            <div class="ed-group">
+              <label class="ed-label" for="ed-hide-unused">Hide unused after (days)</label>
+              <input class="ed-input" id="ed-hide-unused" type="number" name="hide_unused_days" min="0" max="365" value="{{ ui.hide_unused_days }}" placeholder="{{ ui.default }}" data-sync-row="hide_unused_days" data-sync-fallback="{{ ui.default }}">
+            </div>
+          </div>
+        </form>
+
+        {# --- Solver --- #}
+        <form id="form-solver" class="panel-form" method="post" action="/ui/settings/solver" hidden>
+          {{ m.csrf_field() }}
+          <div class="pfield" data-row="default_backend" hidden>
+            <p class="ed-desc">Browser engine for automated solves whose plugin sets no backend of its own (a plugin's own backend always wins).</p>
+            <div class="ed-group">
+              <label class="ed-label" for="ed-default-backend">Default backend</label>
+              <select class="ed-select" id="ed-default-backend" name="default_backend" data-sync-row="default_backend" data-sync-fallback="{{ solver.env_backend|backend_label }}">
+                <option value=""{% if not solver.default_backend %} selected{% endif %}>use environment ({{ solver.env_backend|backend_label }})</option>
+                {% for b in solver.backends %}<option value="{{ b }}"{% if solver.default_backend == b %} selected{% endif %}>{{ b|backend_label }}</option>{% endfor %}
+              </select>
+            </div>
+          </div>
+
+          <div class="pfield" data-row="backend_order" hidden>
+            <p class="ed-desc">Order used when the healer switches a failing plugin to another browser engine. Manual solve offers them in this order (never obscura, it has no live view).</p>
+            <div class="ed-group">
+              <span class="ed-label">Priority order</span>
+              {% for n in range(3) %}<input type="hidden" name="order_{{ n + 1 }}" value="{{ shown[n] if shown[n] is defined else '' }}">{% endfor %}
+              <div id="order-pills" data-all="{{ solver.backends|join(',') }}" data-order="{{ shown|join(',') }}" data-sprite="/ui/static/vendor/lucide/sprite.svg?v={{ asset_v }}">
+                <div class="order-pills"></div>
+                <div class="order-spare"></div>
+              </div>
+              <p class="ed-hint">Drag a backend, or use its arrows, to change the order; the cross takes it out and the dashed buttons add one back.</p>
+            </div>
+          </div>
+
+          <div class="pfield" data-row="locale" hidden>
+            <p class="ed-desc">Accept-Language and navigator locale applied on the next browser launch.</p>
+            <div class="ed-group">
+              <label class="ed-label" for="ed-locale">Browser language</label>
+              <input class="ed-input" id="ed-locale" name="locale" value="{{ solver.locale }}" placeholder="empty = worker setting / exit country" data-sync-row="locale" data-sync-fallback="auto">
+              <p class="ed-hint">e.g. en-US; applies to every backend on next launch (busy browsers keep their language until free).</p>
+            </div>
+          </div>
+
+          <div class="pfield" data-row="webgl" hidden>
+            <p class="ed-desc">Off (recommended): Camoucat draws WebGL in software even with a GPU, which triggers repeated Cloudflare challenges.</p>
+            <div class="ed-group">
+              <span class="ed-label">State</span>
+              <input type="checkbox" class="sr-only" name="webgl"{% if solver.webgl %} checked{% endif %} data-sync-row="webgl">
+              <div class="pick opts-2" role="group" aria-label="Allow WebGL in Camoucat" data-bool-for="webgl">
+                <button type="button" data-choice="on" aria-pressed="{{ 'true' if solver.webgl else 'false' }}">{{ m.glyph("on") }}<span>On</span></button>
+                <button type="button" data-choice="off" aria-pressed="{{ 'false' if solver.webgl else 'true' }}">{{ m.glyph("off") }}<span>Off</span></button>
+              </div>
+              <p class="ed-hint">For a site that needs WebGL, use patchright with a GPU or enable WebGL on that site's plugin page.</p>
+            </div>
+          </div>
+        </form>
+
+        <div class="pfield" data-row="gpu" hidden>
+          <p class="ed-desc">Hardware GPU passed to patchright for WebGL rendering. <a href="https://github.com/krakerz/mendarr#gpu-for-webgl-optional" target="_blank" rel="noopener noreferrer">Setup guide</a></p>
+          <dl class="p-facts">
+            <dt>Status</dt>
+            <dd>{% if worker_info is none %}unknown (worker not reachable){% elif worker_info.gpu_mode == "off" %}off (MENDARR_GPU=off){% elif worker_info.gpu_active %}active{% else %}none (software WebGL){% endif %}</dd>
+            {% if worker_info is not none and worker_info.gpu_mode != "off" and worker_info.gpu_active %}
+            <dt>Device</dt>
+            <dd title="{{ worker_info.gpu_device or 'forced on' }}">{{ worker_info.gpu_device or "forced on" }}</dd>
+            <dt>Renderer</dt>
+            <dd title="{{ worker_info.gpu_renderer or 'shown after patchright first launch' }}">{{ worker_info.gpu_renderer or "after patchright's first launch" }}</dd>
+            {% endif %}
+          </dl>
+        </div>
+
+        {# --- Browser backends (P7) --- #}
+        <form id="form-backends-prereleases" class="panel-form" method="post" action="/ui/settings/backends/prereleases" hidden>
+          {{ m.csrf_field() }}
+          <div class="pfield" data-row="backends_auto" hidden>
+            <p class="ed-desc">Manages modular browser backends under <span class="num">/data/backends</span> on the worker, plus optional user-mounted <span class="num">/data/backends/&lt;name&gt;/custom/</span> builds.</p>
+            <dl class="p-facts">
+              <dt>Auto update</dt>
+              <dd data-backends-auto-fact>{% if bv is none %}Not checked yet{% else %}{{ "on" if bv.auto_update else "off" }}{% if bv.auto_update and bv.interval_s %} · every {{ (bv.interval_s / 3600)|round(1) }}h{% endif %}{% endif %}</dd>
+              <dt>Env var</dt>
+              <dd>MENDARR_BACKEND_AUTO_UPDATE</dd>
+            </dl>
+            <div class="ed-group">
+              <span class="ed-label">Pre-releases</span>
+              <div class="pick pick-stack" role="group" aria-label="Pre-releases">
+                {% for name in ["obscura", "camoufox", "patchright"] %}
+                <input type="checkbox" class="sr-only" name="prerelease_{{ name }}"{% if backend_prereleases.get(name) %} checked{% endif %}>
+                <button type="button" data-toggle-for="prerelease_{{ name }}" aria-pressed="{{ 'true' if backend_prereleases.get(name) else 'false' }}">{{ m.glyph("box") }}<span>{{ name|backend_label }}</span></button>
+                {% endfor %}
+              </div>
+            </div>
+            <div data-backends-notes>
+              {% if bv is not none %}
+              {% for b in bv.backends if b.note %}
+              <p class="ed-hint">{{ b.name|backend_label }}: {{ b.note }}</p>
+              {% endfor %}
+              {% endif %}
+            </div>
+          </div>
+        </form>
+
+        <div id="backends-panels">
+        {% if bv is not none %}
         {% for b in bv.backends %}
+        {% set b_label = b.name|backend_label %}
         {% set is_busy = b.state in ("updating", "checking") %}
         {% set phase_map = {"downloading": "Downloading…", "extracting": "Extracting…", "smoke test": "Smoke test…", "verifying": "Verifying…", "installing": "Installing…"} %}
         {% set phase_text = phase_map.get(b.phase, (b.phase[:1]|upper ~ b.phase[1:] ~ "…") if b.phase else "Looking up the release…") %}
-        <tr data-backend="{{ b.name }}" data-state="{{ b.state }}" data-installed="{{ b.installed or '' }}">
-          <td class="cell-main">{{ b.name|backend_label }}</td>
-          <td data-cell="component">{{ b.component or "-" }}</td>
-          <td data-cell="installed">{{ b.installed or "unknown" }}<span class="cell-sub">{% if b.source == "missing" %}not installed{% elif b.source == "custom" %}custom{% elif b.source == "updated" %}updated{% else %}built-in{% endif %}</span></td>
-          <td data-cell="latest">{{ b.latest or "-" }}{% if b.latest and b.latest_via == "mirror" %}<span class="cell-sub" title="jo-inc/camofox-browser">via mirror</span>{% endif %}</td>
-          <td class="backend-state-cell" data-cell="state">{% if is_busy %}{% if b.progress is not none %}{% set pct = [[(b.progress * 100)|round|int, 0]|max, 100]|min %}{% set bytes_text = ("%.1f / %.1f MB"|format(b.done_bytes / 1048576, b.total_bytes / 1048576)) if b.total_bytes else ("%d%%"|format(pct)) %}<div class="backend-progress" data-mode="det"><div class="backend-progress-head"><span class="backend-phase">{{ phase_text }}</span><span class="backend-bytes tnum">{{ bytes_text }}</span></div><div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ pct }}" aria-label="{{ b.name|backend_label }} {{ phase_text }}" aria-valuetext="{{ phase_text }} {{ bytes_text }}"><div class="progress-fill" style="width: {{ pct }}%;"></div></div></div>{% else %}<div class="backend-progress" data-mode="indet"><div class="backend-progress-head"><span class="backend-phase">{{ phase_text }}</span></div><div class="progress-track progress-indeterminate" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-label="{{ b.name|backend_label }} {{ phase_text }}" aria-valuetext="{{ phase_text }}"><div class="progress-fill"></div></div></div>{% endif %}{% elif b.state == "failed" %}<span class="backend-failed">failed: {{ b.error }}</span>{% elif b.state == "pending_restart" %}<span class="badge badge-pending">Restarting worker to load it</span>{% elif b.state == "idle" %}{% if b.error %}<span class="backend-failed">{{ b.error }}</span>{% else %}<span class="muted">-</span>{% endif %}{% else %}{{ b.state }}{% endif %}</td>
-          <td class="muted nowrap" data-cell="checked_at">{{ b.checked_at|ts if b.checked_at else "-" }}</td>
-          <td class="actions-cell" data-cell="actions">
-            <div class="btn-row">
-              {% if b.source == "custom" %}
-              <span class="muted" style="font-size: 0.8125rem;">custom mount</span>
+        {% set src_label = "not installed" if b.source == "missing" else ("custom" if b.source == "custom" else ("updated" if b.source == "updated" else "built-in")) %}
+        <div class="pfield" data-row="be_{{ b.name }}" data-backend-panel="{{ b.name }}" hidden>
+          <dl class="p-facts">
+            <dt>Component</dt><dd data-bf="component">{{ b.component or "-" }}</dd>
+            <dt>Installed</dt><dd data-bf="installed">{{ b.installed or "unknown" }} ({{ src_label }})</dd>
+            <dt>Latest</dt><dd data-bf="latest">{{ b.latest or "-" }}{% if b.latest and b.latest_via == "mirror" %} · via mirror{% endif %}</dd>
+            <dt>State</dt><dd data-bf="state">{{ b.state }}</dd>
+            <dt>Last check</dt><dd data-bf="checked_at">{{ b.checked_at|ts if b.checked_at else "-" }}</dd>
+          </dl>
+          <div data-bf="progress">
+            {% if is_busy %}
+              {% if b.progress is not none %}
+              {% set bpct = [[(b.progress * 100)|round|int, 0]|max, 100]|min %}
+              {% set b_bytes = ("%.1f / %.1f MB"|format(b.done_bytes / 1048576, b.total_bytes / 1048576)) if b.total_bytes else ("%d%%"|format(bpct)) %}
+              <div class="p-heal" data-mode="det">
+                <div class="p-heal-title"><span class="backend-phase">{{ phase_text }}</span> · <span class="backend-bytes">{{ b_bytes }}</span></div>
+                <div class="p-prog-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{{ bpct }}" aria-label="{{ b_label }} {{ phase_text }}">
+                  <div class="p-prog-fill" style="width:{{ bpct }}%"></div>
+                </div>
+                <p class="ed-hint">{{ bpct }}% complete</p>
+              </div>
               {% else %}
-              <form method="post" action="/ui/settings/backends/{{ b.name }}/update">
-                {{ m.csrf_field() }}
-                {% if b.source == "missing" %}
-                <button class="btn btn-sm"{% if not (b.updatable and b.state not in ("updating", "checking", "pending_restart")) %} disabled{% endif %}>{{ m.icon("circle-arrow-up") }} Install</button>
-                {% else %}
-                <button class="btn btn-sm"{% if not (b.updatable and b.latest and b.latest != b.installed and b.state not in ("updating", "checking", "pending_restart")) %} disabled{% endif %}>{{ m.icon("circle-arrow-up") }} Update</button>
-                {% endif %}
-              </form>
+              <div class="p-heal" data-mode="indet">
+                <div class="p-heal-title"><span class="backend-phase">{{ phase_text }}</span></div>
+                <div class="progress-track progress-indeterminate" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-label="{{ b_label }} {{ phase_text }}">
+                  <div class="progress-fill"></div>
+                </div>
+              </div>
               {% endif %}
-              {% if b.can_revert %}
-              <form method="post" action="/ui/settings/backends/{{ b.name }}/revert">
-                {{ m.csrf_field() }}
-                <button class="btn btn-sm"{% if is_busy %} disabled{% endif %}>Revert</button>
-              </form>
-              {% endif %}
-            </div>
-          </td>
-        </tr>
-        {% if b.state == "pending_restart" %}
-        <tr class="backend-restart-row" data-backend-restart="{{ b.name }}">
-          <td colspan="7">
-            <div class="row" style="justify-content: space-between;">
-              <span class="muted" style="font-size: 0.8125rem;">The worker restarts to load the new {{ b.name|backend_label }} build; it waits until no session or manual solve is open.</span>
-              <form method="post" action="/ui/settings/backends/restart" onsubmit="return confirm('Restart the worker now? Open sessions and manual solves are closed.')">
-                {{ m.csrf_field() }}
-                <button class="btn btn-sm btn-danger">{{ m.icon("refresh-cw") }} Restart now (closes open sessions)</button>
-              </form>
-            </div>
-          </td>
-        </tr>
-        {% endif %}
-        {% endfor %}
-      </tbody>
-    </table>
-    </div>
-    {% endif %}
-    </div>
-    <div data-backends-notes>
-    {% if bv is not none %}
-    {% for b in bv.backends if b.note %}
-    <p class="table-note">{{ b.name|backend_label }}: {{ b.note }}</p>
-    {% endfor %}
-    {% endif %}
-    </div>
-    <script src="/ui/static/js/backends.js?v={{ asset_v }}" defer></script>
-  </section>
-
-  <section id="notify" class="card">
-    <div class="card-head">
-      <h2>{{ m.icon("bell") }} Notifications</h2>
-    </div>
-    <form method="post" action="/ui/settings/notify" class="form-grid">
-      {{ m.csrf_field() }}
-      <label>Discord webhook</label><input type="password" name="discord_webhook" autocomplete="new-password" placeholder="{{ secrets.discord }}">
-      <span></span>
-      <div class="checks">
-        <label><input type="checkbox" name="clear_discord"> Clear Discord webhook URL</label>
-      </div>
-      <label>Discord ping</label>
-      <div>
-        <input name="discord_ping" list="discord-ping-options" value="{{ cfg.notify.discord_ping }}" placeholder="e.g. @here, @everyone, or <@&role_id>">
-        <datalist id="discord-ping-options">
-          <option value="@here">
-          <option value="@everyone">
-        </datalist>
-      </div>
-      <label>Generic webhook</label><input type="password" name="webhook_url" autocomplete="new-password" placeholder="{{ secrets.webhook }}">
-      <span></span>
-      <div class="checks">
-        <label><input type="checkbox" name="clear_webhook"> Clear generic webhook URL</label>
-      </div>
-      <label>Trigger events</label>
-      <div class="checks">
-        {% for e in events %}
-        <label><input type="checkbox" name="events" value="{{ e }}"{% if cfg.notify.events[e] %} checked{% endif %}> {{ titles[e] }}</label>
-        {% endfor %}
-      </div>
-      <label>HTTP Timeout</label><input name="timeout_s" value="{{ dur.notify_timeout }}">
-      <span></span>
-      <div>
-        <button class="btn btn-primary">{{ m.icon("save") }} Save notifications</button>
-      </div>
-    </form>
-    <div class="subcard">
-      <div class="row" style="justify-content: space-between;">
-        <span style="font-weight: 500; font-size: 0.875rem;">Send test notification payload:</span>
-        <div class="actions">
-          <form hx-post="/ui/settings/notify/test" hx-target="#notify-result" class="row">
-            <select class="select-sm" name="event" aria-label="Event">{% for e in events %}<option value="{{ e }}">{{ titles[e] }}</option>{% endfor %}</select>
-            <button class="btn btn-sm">{{ m.icon("send") }} Send test</button>
-          </form>
-          <span id="notify-result" class="muted"></span>
+            {% elif b.state == "failed" or b.error %}
+              <div class="p-heal fail">
+                <div class="p-heal-title">Error</div>
+                <p class="p-heal-body">{{ b.error }}</p>
+              </div>
+            {% elif b.state == "pending_restart" %}
+              <div class="p-heal">
+                <div class="p-heal-title">Restarting worker to load it</div>
+                <p class="p-heal-body">The worker restarts to load the new {{ b_label }} build once no session or manual solve is open.</p>
+              </div>
+            {% endif %}
+          </div>
+          {% if b.note %}<p class="ed-hint" data-bf="note">{{ b.note }}</p>{% else %}<p class="ed-hint" data-bf="note" hidden></p>{% endif %}
         </div>
-      </div>
-    </div>
-  </section>
 
-  <section id="raw" class="card">
-    <div class="card-head">
-      <h2>{{ m.icon("file-code") }} Raw YAML Configuration</h2>
-    </div>
-    <p class="muted" style="margin: 0 0 12px; font-size: 0.8125rem;">
-      Direct configuration file (<code class="mono">mendarr.yml</code>). To keep webhooks and API keys hidden here, reference environment variables like <code class="mono">${DISCORD_WEBHOOK}</code> or <code class="mono">${OPENAI_API_KEY}</code>.
-    </p>
-    <form method="post" action="/ui/settings/raw">
-      {{ m.csrf_field() }}
-      <textarea class="code" name="text" spellcheck="false" aria-label="mendarr.yml" rows="22">{{ text }}</textarea>
-      <div style="margin-top: 16px;">
-        <button class="btn btn-primary">{{ m.icon("save") }} Save raw YAML</button>
+        <div class="pfield" data-gear="be_{{ b.name }}" data-backend-gear-panel="{{ b.name }}" hidden>
+          <p class="ed-desc">Install, update, or revert the <span class="num">{{ b_label }}</span> backend on the worker.</p>
+          <div data-bf="actions" class="pfield-actions">
+            {% if b.source == "custom" %}
+            <p class="ed-hint">Managed via custom mount (<span class="num">/data/backends/{{ b.name }}/custom/</span>).</p>
+            {% else %}
+            <form method="post" action="/ui/settings/backends/{{ b.name }}/update">
+              {{ m.csrf_field() }}
+              {% if b.source == "missing" %}
+              <button type="submit" class="btn btn-main btn-full"{% if not (b.updatable and b.state not in ("updating", "checking", "pending_restart")) %} disabled{% endif %}>Install</button>
+              {% else %}
+              <button type="submit" class="btn btn-main btn-full"{% if not (b.updatable and b.latest and b.latest != b.installed and b.state not in ("updating", "checking", "pending_restart")) %} disabled{% endif %}>Update</button>
+              {% endif %}
+            </form>
+            {% endif %}
+            {% if b.can_revert %}
+            <form method="post" action="/ui/settings/backends/{{ b.name }}/revert">
+              {{ m.csrf_field() }}
+              <button type="submit" class="btn btn-full"{% if is_busy %} disabled{% endif %}>Revert</button>
+            </form>
+            {% endif %}
+          </div>
+          <div data-backend-restart="{{ b.name }}"{% if b.state != 'pending_restart' %} hidden{% endif %}>
+            <form method="post" action="/ui/settings/backends/restart" onsubmit="return confirm('Restart the worker now? Open sessions and manual solves are closed.')">
+              {{ m.csrf_field() }}
+              <button type="submit" class="btn btn-danger btn-full">Restart now (closes open sessions)</button>
+            </form>
+          </div>
+        </div>
+        {% endfor %}
+        {% endif %}
+        </div>
+
+        <div class="pfield" data-row="backends_actions" hidden>
+          <p class="ed-desc">Check upstream releases for all backends or restart the worker to load pending updates.</p>
+          <div class="p-heal" data-worker-notice hidden role="status" aria-live="polite">
+            <div class="p-heal-title">Worker restarting…</div>
+            <p class="p-heal-body">Waiting for the worker process to come back online.</p>
+          </div>
+          <form method="post" action="/ui/settings/backends/check">
+            {{ m.csrf_field() }}
+            <button type="submit" class="btn btn-main btn-full">Check all backends now</button>
+          </form>
+          <form method="post" action="/ui/settings/backends/restart" onsubmit="return confirm('Restart the worker now? Open sessions and manual solves are closed.')">
+            {{ m.csrf_field() }}
+            <button type="submit" class="btn btn-danger btn-full">Restart now (closes open sessions)</button>
+          </form>
+        </div>
+
+        {# --- Updates --- #}
+        <form id="form-updates" class="panel-form" method="post" action="/ui/settings/updates" hidden>
+          {{ m.csrf_field() }}
+          <div class="pfield" data-row="updates_check" hidden>
+            <p class="ed-desc">Ask GitHub for the latest published release (sends your public IP to GitHub once per interval).</p>
+            <div class="ed-group">
+              <span class="ed-label">State</span>
+              <input type="checkbox" class="sr-only" name="check"{% if updates.enabled %} checked{% endif %} data-sync-row="updates_check">
+              <div class="pick opts-2" role="group" aria-label="Check for updates" data-bool-for="check">
+                <button type="button" data-choice="on" aria-pressed="{{ 'true' if updates.enabled else 'false' }}">{{ m.glyph("on") }}<span>On</span></button>
+                <button type="button" data-choice="off" aria-pressed="{{ 'false' if updates.enabled else 'true' }}">{{ m.glyph("off") }}<span>Off</span></button>
+              </div>
+            </div>
+          </div>
+
+          <div class="pfield" data-row="updates_interval" hidden>
+            <p class="ed-desc">How often Mendarr checks GitHub for a newer release (12h, 1d; minimum 1h; empty uses env).</p>
+            <div class="ed-group">
+              <label class="ed-label" for="ed-upd-interval">Check interval</label>
+              <input class="ed-input" id="ed-upd-interval" name="interval" value="{{ updates.interval }}" placeholder="{{ updates.env_interval or '24h' }}" data-sync-row="updates_interval" data-sync-fallback="{{ updates.env_interval or '24h' }}">
+            </div>
+          </div>
+        </form>
+
+        <div class="pfield" data-row="updates_status" hidden>
+          <p class="ed-desc">
+            {% if uv.status == "update" %}New version {{ uv.latest }} available (this is {{ uv.current }}).
+            {% elif uv.status == "current" %}Up to date ({{ uv.current }}; latest release {{ uv.latest }}).
+            {% elif uv.status == "error" %}Error: {{ uv.error }}
+            {% else %}Not checked yet.{% endif %}
+          </p>
+          <dl class="p-facts">
+            <dt>Current</dt><dd>{{ uv.current }}</dd>
+            <dt>Latest</dt><dd>{{ uv.latest or "—" }}</dd>
+            <dt>Last check</dt><dd>{{ uv.last_check_at|ts }}</dd>
+            {% if uv.url %}<dt>Notes</dt><dd><a href="{{ uv.url }}" target="_blank" rel="noopener noreferrer">release notes</a></dd>{% endif %}
+          </dl>
+          <form method="post" action="/ui/settings/updates/check">
+            {{ m.csrf_field() }}
+            <button type="submit" class="btn btn-full"{% if not uv.enabled %} disabled{% endif %}>Check for updates now</button>
+          </form>
+        </div>
+
+        {# --- Notifications --- #}
+        <form id="form-notify" class="panel-form" method="post" action="/ui/settings/notify" hidden>
+          {{ m.csrf_field() }}
+          <div class="pfield" data-row="discord_webhook" hidden>
+            <p class="ed-desc">Discord webhook URL for incident alerts and mend notifications.</p>
+            <div class="ed-group">
+              <label class="ed-label" for="ed-discord-webhook">Discord webhook</label>
+              <input class="ed-input" id="ed-discord-webhook" type="password" name="discord_webhook" autocomplete="new-password" placeholder="{{ secrets.discord }}">
+            </div>
+          </div>
+
+          <div class="pfield" data-gear="discord_webhook" hidden>
+            <p class="ed-desc">Mention and reset options for Discord notifications.</p>
+            <div class="ed-group">
+              <label class="ed-label" for="ed-discord-ping">Discord ping</label>
+              <input class="ed-input" id="ed-discord-ping" name="discord_ping" list="discord-ping-options" value="{{ cfg.notify.discord_ping }}" placeholder="e.g. @here, @everyone, or <@&role_id>">
+              <datalist id="discord-ping-options">
+                <option value="@here">
+                <option value="@everyone">
+              </datalist>
+            </div>
+            <div class="ed-group">
+              <input type="checkbox" class="sr-only" name="clear_discord">
+              <div class="pick pick-stack" role="group" aria-label="Clear Discord webhook URL" data-toggle-for="clear_discord">
+                <button type="button" aria-pressed="false">{{ m.glyph("check") }}<span>Clear Discord webhook URL</span></button>
+              </div>
+            </div>
+          </div>
+
+          <div class="pfield" data-row="generic_webhook" hidden>
+            <p class="ed-desc">Optional generic HTTP webhook receiving JSON event payloads.</p>
+            <div class="ed-group">
+              <label class="ed-label" for="ed-generic-webhook">Generic webhook</label>
+              <input class="ed-input" id="ed-generic-webhook" type="password" name="webhook_url" autocomplete="new-password" placeholder="{{ secrets.webhook }}">
+            </div>
+          </div>
+
+          <div class="pfield" data-gear="generic_webhook" hidden>
+            <p class="ed-desc">Reset option for the generic HTTP webhook.</p>
+            <div class="ed-group">
+              <input type="checkbox" class="sr-only" name="clear_webhook">
+              <div class="pick pick-stack" role="group" aria-label="Clear generic webhook URL" data-toggle-for="clear_webhook">
+                <button type="button" aria-pressed="false">{{ m.glyph("check") }}<span>Clear generic webhook URL</span></button>
+              </div>
+            </div>
+          </div>
+
+          <div class="pfield" data-row="notify_events" hidden>
+            <p class="ed-desc">Choose which events dispatch notifications.</p>
+            <div class="ed-group">
+              <span class="ed-label">Enabled</span>
+              <div class="pick pick-stack" role="group" aria-label="Trigger events">
+                {% for e in events %}
+                <input type="checkbox" class="sr-only" name="events" value="{{ e }}"{% if cfg.notify.events[e] %} checked{% endif %} data-sync-count="notify_events">
+                <button type="button" data-check-toggle="events:{{ e }}" aria-pressed="{{ 'true' if cfg.notify.events[e] else 'false' }}">{{ m.glyph("check") }}<span>{{ titles[e] }}</span></button>
+                {% endfor %}
+              </div>
+            </div>
+          </div>
+
+          <div class="pfield" data-row="notify_timeout" hidden>
+            <p class="ed-desc">Timeout for outbound webhook HTTP requests.</p>
+            <div class="ed-group">
+              <label class="ed-label" for="ed-notify-to">HTTP timeout</label>
+              <input class="ed-input" id="ed-notify-to" name="timeout_s" value="{{ dur.notify_timeout }}" data-sync-row="notify_timeout">
+            </div>
+          </div>
+        </form>
+
+        <div class="pfield" data-row="notify_test" hidden>
+          <p class="ed-desc">Dispatch a sample notification payload to configured channels.</p>
+          <form hx-post="/ui/settings/notify/test" hx-target="#notify-result" class="panel-form">
+            <div class="ed-group">
+              <label class="ed-label" for="ed-notify-event">Event</label>
+              <select class="ed-select" id="ed-notify-event" name="event" aria-label="Event">
+                {% for e in events %}<option value="{{ e }}">{{ titles[e] }}</option>{% endfor %}
+              </select>
+            </div>
+            <button type="submit" class="btn btn-full">Send test</button>
+          </form>
+          <p id="notify-result" class="ed-hint" aria-live="polite"></p>
+        </div>
+
+        {# --- Raw YAML --- #}
+        <form id="form-raw" class="panel-form" method="post" action="/ui/settings/raw" hidden>
+          {{ m.csrf_field() }}
+          <div class="pfield" data-row="raw_yaml" hidden>
+            <p class="ed-desc">Direct configuration file (<span class="num">mendarr.yml</span>). Reference secrets as <span class="num">${DISCORD_WEBHOOK}</span> or <span class="num">${OPENAI_API_KEY}</span> to keep them out of the file.</p>
+            <div class="ed-group">
+              <label class="ed-label" for="ed-raw-yaml">mendarr.yml</label>
+              <textarea class="ed-textarea" id="ed-raw-yaml" name="text" spellcheck="false" aria-label="mendarr.yml" rows="16">{{ text }}</textarea>
+            </div>
+          </div>
+        </form>
       </div>
-    </form>
-  </section>
-</div>
+
+      <div class="p-actions" id="panel-actions">
+        <div class="save-status{{ ' fail' if flash_err else (' ok' if flash_ok else '') }}" id="save-status" aria-live="polite">{{ flash_err or flash_ok or "No unsaved changes" }}</div>
+        <button type="submit" class="btn btn-main btn-full" id="panel-save" form="" disabled aria-disabled="true">Save</button>
+      </div>
+    </div>
+  </aside>
+</section>
 {% endblock %}

@@ -1,90 +1,245 @@
 {% extends "base.html" %}
 {% import "_macros.html" as m with context %}
 {% block title %}Overview{% endblock %}
+{% block head %}
+<script src="/ui/static/js/overview.js?v={{ asset_v }}" defer></script>
+{% endblock %}
+{% block fact -%}
+{% set fp = fact.split(' ', 1) -%}
+<span>{% if fp[0].endswith('%') %}<span class="num">{{ fp[0] }}</span> {{ fp[1] }}{% else %}{{ fact }}{% endif %}</span><span><span class="num">{{ domain_total }}</span> {{ "site" if domain_total == 1 else "sites" }}</span>
+{%- endblock %}
 {% block content %}
-<header class="page-head">
-  <div>
-    <h1>Overview</h1>
-    <p class="page-sub">Solver health per domain, refreshed every 15 s.</p>
-  </div>
-</header>
 {# hx-disinherit: the inner pollers (/ui/active, /ui/egress) must not inherit hx-select="#overview", or their
-   fragments select nothing and the In progress table vanishes on every 3 s poll #}
+   fragments select nothing and the card vanishes on every 3 s poll #}
 <div id="overview" hx-get="/ui{{ '?all=1' if show_all else '' }}" hx-select="#overview" hx-swap="outerHTML" hx-trigger="every 15s" hx-disinherit="hx-select">
-  <div class="stats">
-    <div class="stat">
-      <div class="stat-top"><span class="stat-label">In progress</span><span class="stat-icon {{ 'accent' if active_items else '' }}">{{ m.icon("refresh-cw", "spin" if active_items else "") }}</span></div>
-      <div id="stat-active-val" class="stat-value">{{ active_items|length }}</div>
-      <div id="stat-active-sub" class="stat-sub">{{ "solving now" if active_items else "idle" }}</div>
-    </div>
-    <a class="stat" href="/ui/incidents">
-      <div class="stat-top"><span class="stat-label">Open incidents</span><span class="stat-icon {{ 'amber' if incidents else 'green' }}">{{ m.icon("siren") }}</span></div>
-      <div class="stat-value">{{ incidents|length }}</div>
-      <div class="stat-sub">{{ "need attention" if incidents else "all clear" }}</div>
-    </a>
-    <a class="stat" href="/ui/cookies">
-      <div class="stat-top"><span class="stat-label">Domains & Cache</span><span class="stat-icon accent">{{ m.icon("cookie") }}</span></div>
-      <div class="stat-value">{{ domain_total }} <span class="muted" style="font-size: 1.05rem; font-weight: 500;">/ {{ cookies }}</span></div>
-      <div class="stat-sub">{{ domain_total }} domains · {{ cookies }} cached</div>
-    </a>
-    <div class="stat">
-      <div class="stat-top"><span class="stat-label">Healer</span><span class="stat-icon {{ 'green' if healer_on else '' }}">{{ m.icon("refresh-cw") }}</span></div>
-      <div class="stat-value">{{ "on" if healer_on else "off" }}</div>
-      <div class="stat-sub" title="{{ llm_order|join(', ') }}">{% if llm_order %}{{ llm_order|join(", ") }}{% else %}no LLM configured{% endif %}</div>
-    </div>
-    <div class="stat stat-egress" hx-get="/ui/egress" hx-swap="innerHTML">
-      <div class="stat-top"><span class="stat-label">Egress</span><span class="stat-icon">{{ m.icon("wifi") }}</span></div>
-      <div class="stat-value sm">…</div>
-      <div class="stat-sub">looking up</div>
-    </div>
+  <div class="cards" id="cards">
+    <section class="ov{{ ' fail' if failing }}">
+      <h2 data-slot="title">Failing now</h2>
+      <div class="ov-body">
+        <div class="ov-fig" data-slot="fig">{{ failing|length }}</div>
+        <div class="ov-lines">
+          {% if failing %}
+            {% if failing|length == 1 %}
+              <button type="button" class="ov-line" data-pick="{{ failing[0].domain }}" aria-label="Open {{ failing[0].domain }} (failing)">
+                <span class="cut" title="{{ failing[0].domain }}">{{ failing[0].domain }}</span>
+              </button>
+              <div class="ov-line"><span class="ov-sub cut" title="{{ failing[0].state_label }}">{{ failing[0].state_label }}</span></div>
+            {% elif failing|length == 2 %}
+              {% set tag0 = ('#' ~ failing[0].state_label.split('#', 1)[1]) if '#' in failing[0].state_label else '' %}
+              {% set tag1 = ('#' ~ failing[1].state_label.split('#', 1)[1]) if '#' in failing[1].state_label else '' %}
+              <button type="button" class="ov-line" data-pick="{{ failing[0].domain }}" aria-label="Open {{ failing[0].domain }} ({{ failing[0].state_label }})" title="{{ failing[0].domain }} · {{ failing[0].state_label }}">
+                <span class="cut">{{ failing[0].domain }}</span>
+                {% if tag0 %}<span class="ov-sub num">{{ tag0 }}</span>{% endif %}
+              </button>
+              <button type="button" class="ov-line" data-pick="{{ failing[1].domain }}" aria-label="Open {{ failing[1].domain }} ({{ failing[1].state_label }})" title="{{ failing[1].domain }} · {{ failing[1].state_label }}">
+                <span class="cut">{{ failing[1].domain }}</span>
+                {% if tag1 %}<span class="ov-sub num">{{ tag1 }}</span>{% endif %}
+              </button>
+            {% else %}
+              {% set tag0 = ('#' ~ failing[0].state_label.split('#', 1)[1]) if '#' in failing[0].state_label else '' %}
+              <button type="button" class="ov-line" data-pick="{{ failing[0].domain }}" aria-label="Open {{ failing[0].domain }} ({{ failing[0].state_label }})" title="{{ failing[0].domain }} · {{ failing[0].state_label }}">
+                <span class="cut">{{ failing[0].domain }}</span>
+                {% if tag0 %}<span class="ov-sub num">{{ tag0 }}</span>{% endif %}
+              </button>
+              <div class="ov-line ov-line-split">
+                <button type="button" class="ov-link" data-pick="{{ failing[1].domain }}" aria-label="Open {{ failing[1].domain }} ({{ failing[1].state_label }})" title="{{ failing[1].domain }} · {{ failing[1].state_label }}">
+                  <span class="cut">{{ failing[1].domain }}</span>
+                </button>
+                <button type="button" class="ov-more" data-pick="{{ failing[2].domain }}" aria-label="Open {{ failing[2].domain }} (+{{ failing|length - 2 }} more failing)">+{{ failing|length - 2 }} more</button>
+              </div>
+            {% endif %}
+          {% else %}
+            <div class="ov-line"><span>All sites healthy</span></div>
+            <div class="ov-line"><span class="ov-sub">{{ "No open incidents" if healer_on else "Healer off" }}</span></div>
+          {% endif %}
+        </div>
+      </div>
+    </section>
+
+    <section class="ov mend">
+      <h2 data-slot="title">Mended · {{ mended_label }}</h2>
+      <div class="ov-body">
+        <div class="ov-fig" data-slot="fig">{{ mended_rows|length }}</div>
+        <div class="ov-lines">
+          {% if mended_rows %}
+            {% set r0 = mended_rows[0] %}
+            {% set v0 = ('@' ~ r0.plugin.split('@', 1)[1]) if '@' in r0.plugin else r0.plugin %}
+            <button type="button" class="ov-line" data-pick="{{ r0.domain }}" aria-label="Open {{ r0.domain }} (mended)">
+              <span class="cut" title="{{ r0.domain }}">{{ r0.domain }}</span>
+              <span class="num" title="{{ r0.plugin }}">{{ v0 }}</span>
+            </button>
+            {% if mended_rows|length == 1 %}
+              {% if fallback_mend %}
+                <div class="ov-line"><span class="ov-sub cut" title="fallback plugin {{ fallback_mend.ref }}">fallback plugin {{ fallback_mend.ref }}</span></div>
+              {% else %}
+                <div class="ov-line"><span class="ov-sub">{{ mended_label }} window</span></div>
+              {% endif %}
+            {% elif mended_rows|length == 2 %}
+              {% set r1 = mended_rows[1] %}
+              {% set v1 = ('@' ~ r1.plugin.split('@', 1)[1]) if '@' in r1.plugin else r1.plugin %}
+              <button type="button" class="ov-line" data-pick="{{ r1.domain }}" aria-label="Open {{ r1.domain }} (mended)">
+                <span class="cut" title="{{ r1.domain }}">{{ r1.domain }}</span>
+                <span class="num" title="{{ r1.plugin }}">{{ v1 }}</span>
+              </button>
+            {% else %}
+              {% set r1 = mended_rows[1] %}
+              {% set v1 = ('@' ~ r1.plugin.split('@', 1)[1]) if '@' in r1.plugin else r1.plugin %}
+              <div class="ov-line ov-line-split">
+                <button type="button" class="ov-link" data-pick="{{ r1.domain }}" aria-label="Open {{ r1.domain }} (mended)">
+                  <span class="cut" title="{{ r1.domain }}">{{ r1.domain }}</span>
+                  <span class="num" title="{{ r1.plugin }}">{{ v1 }}</span>
+                </button>
+                <button type="button" class="ov-more" data-pick="{{ mended_rows[2].domain }}" aria-label="Open {{ mended_rows[2].domain }} (+{{ mended_rows|length - 2 }} more mended)">+{{ mended_rows|length - 2 }} more</button>
+              </div>
+            {% endif %}
+          {% elif fallback_mend %}
+            <div class="ov-line"><span class="cut" title="fallback plugin {{ fallback_mend.ref }}">fallback plugin {{ fallback_mend.ref }}</span></div>
+            <div class="ov-line"><span class="ov-sub">{{ mended_label }} window</span></div>
+          {% else %}
+            <div class="ov-line"><span>None recently</span></div>
+            <div class="ov-line"><span class="ov-sub">No healer fixes</span></div>
+          {% endif %}
+        </div>
+      </div>
+    </section>
+
+    {% include "_active_solves.html" %}
+
+    <section class="ov stat-egress" hx-get="/ui/egress" hx-swap="outerHTML">
+      <h2 data-slot="title">Egress</h2>
+      <div class="ov-body">
+        <div class="ov-fig" data-slot="fig">…</div>
+        <div class="ov-lines">
+          <div class="ov-line"><span>looking up</span></div>
+          <div class="ov-line"><span class="ov-sub"></span></div>
+        </div>
+      </div>
+    </section>
   </div>
-  {% include "_active_solves.html" %}
-  <section>
-    <div class="section-head"><h2>Domains</h2></div>
-    {% if rows %}
-    <div class="table-wrap">
-      <table class="data">
-        <thead><tr><th>Domain</th><th class="num">Solves 24 h</th><th class="num">7 d</th><th>Last</th><th>Active plugin</th><th>Cookies</th><th>Incidents</th></tr></thead>
-        <tbody>
+
+  {% set hues = [165, 195, 220, 248, 275, 305, 145, 208] %}
+  {% set ns = namespace(prev_hi=-1, pick_mended=false) %}
+  {% for r in rows %}{% if r.domain == pick and r.state == "mended" %}{% set ns.pick_mended = true %}{% endif %}{% endfor %}
+
+  <section class="split" aria-label="Domains and details">
+    <div class="left-col">
+      {% if rows %}
+      <div id="domain-list" role="listbox" aria-label="Domains" style="display:flex;flex-direction:column;gap:8px">
         {% for r in rows %}
-        <tr>
-          <td class="cell-main">{{ r.domain }}</td>
-          <td class="num">{% if r.day %}{{ pct(r.day.ok, r.day.fail) }} <span class="muted">{{ r.day.ok }}/{{ r.day.total }}</span>{% else %}<span class="muted">—</span>{% endif %}</td>
-          <td class="num">{% if r.week %}{{ pct(r.week.ok, r.week.fail) }} <span class="muted">{{ r.week.ok }}/{{ r.week.total }}</span>{% else %}<span class="muted">—</span>{% endif %}</td>
-          <td class="nowrap">{{ (r.week.last_at if r.week else None)|ago }}</td>
-          <td><a class="mono" href="/ui/plugins/{{ r.scope }}">{{ r.plugin }}</a>{% if r.fallback %} <span class="muted">(fallback)</span>{% endif %}</td>
-          <td class="nowrap">{% if r.cookie_expires %}{{ r.cookie_expires|ago }}{% if r.cookie_expires < now %} {{ m.badge("expired") }}{% endif %}{% elif r.last and r.last[0] == "no_challenge" %}<span class="muted" title="Last request passed without a challenge ({{ r.last[1]|ago }})">no challenge</span>{% else %}<span class="muted">—</span>{% endif %}{% if r.mismatch %} <span class="muted" title="Cache check was challenged but the browser saw no challenge">check≠browser ×{{ r.mismatch }}</span>{% endif %}</td>
-          <td><span class="row">{% for i in r.incidents %}<a href="/ui/incidents/{{ i.id }}">#{{ i.id }}</a> {{ m.badge(i.state) }}{% else %}<span class="muted">—</span>{% endfor %}</span></td>
-        </tr>
+        {% set hi = (r.hue // 45) % 8 %}
+        {% if hi == ns.prev_hi %}{% set hi = (hi + 1) % 8 %}{% endif %}
+        {% set ns.prev_hi = hi %}
+        {% set is_fail = r.state in ("repairing", "failing") %}
+        {% set is_mend = r.state == "mended" %}
+        {% set ok_h = r.strip | select("equalto", 1) | list | length %}
+        {% set bad_h = r.strip | select("equalto", 2) | list | length %}
+        <button type="button" class="drow{{ ' fail' if is_fail }}{{ ' mended' if is_mend }}" role="option" aria-selected="{{ 'true' if r.domain == pick else 'false' }}" data-domain="{{ r.domain }}" style="--h:{{ hues[hi] }}">
+          <span class="tile on-dark" aria-hidden="true">{{ r.tile }}</span>
+          <span class="dmeta">
+            <span class="dname cut" title="{{ r.domain }}">{{ r.domain }}</span>
+            <span class="dsub">
+              <span{% if is_fail %} class="st-fail"{% elif is_mend %} class="st-mend"{% endif %}>{{ r.state_label }}</span>
+              <span class="num" title="{{ r.plugin }}{% if r.fallback %} (fallback){% endif %}">{{ r.plugin }}{% if r.fallback %} (fallback){% endif %}</span>
+            </span>
+          </span>
+          <span class="strip" role="img" aria-label="24-hour history: {{ ok_h }} ok, {{ bad_h }} failed">
+            {%- for v in r.strip %}<i class="blk{{ ' ok' if v == 1 else (' bad' if v == 2 else '') }}"></i>{% endfor -%}
+          </span>
+          <span class="drate">{% if r.day %}{{ pct(r.day.ok, r.day.fail) }}{% else %}—{% endif %}</span>
+          <span class="dlast">{{ ((r.week.last_at if r.week else None)|ago)|replace(' ago', '') }}</span>
+        </button>
         {% endfor %}
-        </tbody>
-      </table>
+      </div>
+      {% elif not domain_total %}
+      <div class="irow-empty">No traffic yet.</div>
+      {% endif %}
+
+      {% if show_all and hide_days %}
+      <p class="list-note" id="unused-note">Showing all domains · <a href="/ui">Hide unused</a></p>
+      {% elif hidden %}
+      <p class="list-note" id="unused-note">{{ hidden }} domain{{ "" if hidden == 1 else "s" }} unused for {{ hide_days }}+ days hidden · <a href="/ui?all=1">Show all</a></p>
+      {% endif %}
+
+      <div class="sec-label" style="display:flex;align-items:center;justify-content:space-between;">
+        <span>Open incidents</span>
+        {% if incidents|length >= 10 %}<a class="ov-more" href="/ui/incidents">View all</a>{% endif %}
+      </div>
+      <div id="incident-list" style="display:flex;flex-direction:column;gap:8px">
+        {% if incidents %}
+          {% for i in incidents %}
+          <button type="button" class="irow fail" data-pick="{{ i.domain }}" aria-label="Open incident #{{ i.id }} for {{ i.domain }}">
+            <span class="irow-id">#{{ i.id }}</span>
+            <span class="irow-dom cut" title="{{ i.domain }}">{{ i.domain }}</span>
+            <span class="irow-kind cut" title="{{ i.kind }}">{{ i.kind }}</span>
+            <span class="irow-age">{{ (i.opened|ago)|replace(' ago', '') }}</span>
+          </button>
+          {% endfor %}
+        {% else %}
+          <div class="irow-empty">No open incidents.</div>
+        {% endif %}
+      </div>
     </div>
-    {% elif not domain_total %}
-    {{ m.empty("No traffic yet.", "network") }}
-    {% endif %}
-    {% if show_all and hide_days %}
-    <p class="muted" style="margin-top: 10px; font-size: 0.8125rem;">Showing all domains · <a href="/ui">Hide unused</a></p>
-    {% elif hidden %}
-    <p class="muted" style="margin-top: 10px; font-size: 0.8125rem;">{{ hidden }} domain{{ "" if hidden == 1 else "s" }} unused for {{ hide_days }}+ days {{ "is" if hidden == 1 else "are" }} hidden · <a href="/ui?all=1">Show all</a></p>
-    {% endif %}
-  </section>
-  <section class="section">
-    <div class="section-head"><h2>Recent open incidents</h2>{% if incidents %}<a class="btn btn-sm" href="/ui/incidents">View all</a>{% endif %}</div>
-    {% if incidents %}
-    <div class="table-wrap">
-      <table class="data">
-        <thead><tr><th>#</th><th>Domain</th><th>State</th><th>Kind</th><th>Opened</th></tr></thead>
-        <tbody>
-        {% for i in incidents %}
-        <tr><td><a href="/ui/incidents/{{ i.id }}">#{{ i.id }}</a></td><td class="cell-main">{{ i.domain }}</td><td>{{ m.badge(i.state) }}</td><td>{{ i.kind }}</td><td class="nowrap">{{ i.opened|ago }}</td></tr>
+
+    <aside class="panel{{ ' is-mended' if ns.pick_mended }}" id="domain-panel" aria-label="Selected domain details">
+      {% if rows %}
+        {% for r in rows %}
+        {% set is_fail = r.state in ("repairing", "failing") %}
+        {% set is_mend = r.state == "mended" %}
+        {% set lead_inc = (r.incidents | selectattr('state', 'equalto', 'healing') | list | first) or (r.incidents | first) %}
+        <div class="panel-in pdata" data-domain="{{ r.domain }}" data-mended="{{ '1' if is_mend else '0' }}"{% if r.domain != pick %} hidden{% endif %}>
+          <button type="button" class="back">Back to the list</button>
+          <div class="p-head">
+            <h2 class="p-name cut" title="{{ r.domain }}">{{ r.domain }}</h2>
+            <div class="p-state{{ ' fail' if is_fail else (' mend' if is_mend else '') }}">{{ r.state_label }}</div>
+          </div>
+          <div class="panel-body">
+            <div class="p-rate-box">
+              <div class="p-rate{{ ' fail' if is_fail }}">{% if r.day %}{{ pct(r.day.ok, r.day.fail) }}{% else %}—{% endif %}</div>
+              <div class="p-counts">{% if r.day %}{{ r.day.ok }}/{{ r.day.total }} solves · 24 h{% else %}0 solves · 24 h{% endif %}</div>
+            </div>
+            <dl class="p-facts">
+              <dt>7 d</dt>
+              <dd>{% if r.week %}{{ pct(r.week.ok, r.week.fail) }} · {{ r.week.ok }}/{{ r.week.total }}{% else %}—{% endif %}</dd>
+              <dt>Active plugin</dt>
+              <dd title="{{ r.plugin }}{% if r.fallback %} (fallback){% endif %}">{{ r.plugin }}{% if r.fallback %} (fallback){% endif %}</dd>
+              <dt>Last solve</dt>
+              <dd>{% if r.state == "solving" %}solving now{% else %}{{ (r.week.last_at if r.week else None)|ago }}{% endif %}</dd>
+              <dt>Cookies</dt>
+              <dd>{% if r.cookie_expires %}{% if r.cookie_expires < now %}expired ({{ r.cookie_expires|ago }}){% else %}{{ r.cookie_expires|ago }}{% endif %}{% elif r.last and r.last[0] == "no_challenge" %}no challenge{% else %}—{% endif %}{% if r.mismatch %} · check≠browser ×{{ r.mismatch }}{% endif %}</dd>
+              <dt>Incident</dt>
+              <dd>{% if lead_inc %}#{{ lead_inc.id }} · {{ lead_inc.kind }}{% else %}none{% endif %}</dd>
+            </dl>
+            <div class="p-heal{{ ' fail' if is_fail }}">
+              <div class="p-heal-title">Healer</div>
+              <p class="p-heal-body">{{ r.healer_line }}</p>
+            </div>
+          </div>
+          <div class="p-actions">
+            <a class="btn btn-full" href="{{ r.action[1] }}">{{ r.action[0] }}</a>
+          </div>
+        </div>
         {% endfor %}
-        </tbody>
-      </table>
-    </div>
-    {% else %}
-    {{ m.empty("None.") }}
-    {% endif %}
+      {% else %}
+        <div class="panel-in">
+          <button type="button" class="back">Back to the list</button>
+          <div class="p-head">
+            <h2 class="p-name">No domain selected</h2>
+            <div class="p-state">{{ "All domains hidden" if hidden else "Waiting for traffic" }}</div>
+          </div>
+          <div class="panel-body">
+            <div class="p-heal">
+              <div class="p-heal-title">Overview</div>
+              <p class="p-heal-body">{% if hidden %}{{ hidden }} domain{{ "" if hidden == 1 else "s" }} hidden by the unused filter.{% else %}Domains will appear here once Mendarr handles its first request.{% endif %}</p>
+            </div>
+          </div>
+          {% if hidden %}
+          <div class="p-actions">
+            <a class="btn btn-full" href="/ui?all=1">Show all domains</a>
+          </div>
+          {% endif %}
+        </div>
+      {% endif %}
+    </aside>
   </section>
 </div>
 {% endblock %}

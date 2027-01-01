@@ -103,6 +103,20 @@ class DomainStats:
             ).fetchall()
         return {d: DomainRate(ok, fail, last) for d, ok, fail, last in rows}
 
+    def hourly(self, since: float, hours: int = 24) -> dict[str, list[tuple[int, int]]]:
+        """(ok, fail) per hour from `since`, oldest first, for each domain with runs in that span."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT domain, CAST((at - ?) / 3600 AS INTEGER) AS h, SUM(ok), COUNT(*) - SUM(ok) "
+                "FROM domain_runs WHERE at >= ? AND at < ? GROUP BY domain, h",
+                (since, since, since + hours * 3600),
+            ).fetchall()
+        out: dict[str, list[tuple[int, int]]] = {}
+        for domain, h, ok, fail in rows:
+            if 0 <= h < hours:
+                out.setdefault(domain, [(0, 0)] * hours)[h] = (ok, fail)
+        return out
+
     def close(self) -> None:
         with self._lock:
             self._conn.close()

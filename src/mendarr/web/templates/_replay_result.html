@@ -13,7 +13,7 @@
 <div class="card" style="margin-top: 16px;">
   <div class="card-head">
     <h2>{{ m.badge("passed" if out.ok else "failed") }} <span>{{ out.message }}</span></h2>
-    <span class="muted font-mono">{{ "%.1f"|format(elapsed) }}s</span>
+    <span class="muted mono">{{ "%.1f"|format(elapsed) }}s</span>
   </div>
   <dl class="kv">
     {% if out.failure %}<dt>Failure</dt><dd><code>{{ out.failure }}</code></dd>{% endif %}

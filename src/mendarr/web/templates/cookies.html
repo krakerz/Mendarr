@@ -1,12 +1,10 @@
 {% extends "base.html" %}
 {% import "_macros.html" as m with context %}
 {% block title %}Cookies{% endblock %}
+{% block fact %}<span><span class="num">{{ entries|length }}</span> cached</span>{% endblock %}
 {% block content %}
-<header class="page-head">
-  <div>
-    <h1>Cookies</h1>
-    <p class="page-sub">Cached Cloudflare clearances ready for replay.</p>
-  </div>
+<div class="page-bar">
+  <p class="page-sub">Cached Cloudflare clearances ready for replay.</p>
   {% if entries %}
   <div class="actions">
     <form method="post" action="/ui/cookies/purge" onsubmit="return confirm('Purge all cached cookies?')">
@@ -15,41 +13,41 @@
     </form>
   </div>
   {% endif %}
-</header>
+</div>
 {% if entries %}
 <div class="table-wrap">
-  <table class="data">
+  <table class="data cookies-table">
     <thead>
       <tr>
-        <th style="min-width: 140px;">Domain</th>
-        <th style="min-width: 180px;">Egress</th>
-        <th style="min-width: 160px;">Browser</th>
+        <th>Domain</th>
+        <th>Egress</th>
+        <th>Browser</th>
         <th>Cached Cookies</th>
-        <th class="nowrap" style="width: 160px;">Solved</th>
-        <th class="nowrap" style="width: 110px;">Expires</th>
-        <th class="nowrap" style="width: 150px;">Last check</th>
-        <th class="nowrap" style="width: 110px;">Next check</th>
+        <th class="nowrap">Solved</th>
+        <th class="nowrap">Expires</th>
+        <th class="nowrap">Last check</th>
+        <th class="nowrap">Next check</th>
         <th class="actions-cell"></th>
       </tr>
     </thead>
     <tbody>
     {% for r in rows %}{% set e = r.entry %}
     <tr>
-      <td class="cell-main mono">{{ e.domain }}</td>
-      <td class="nowrap">
+      <td class="cell-main mono" data-label="Domain">{{ e.domain }}</td>
+      <td data-label="Egress">
         {% if e.egress.startswith("proxy:") %}
         <div class="row" style="gap: 6px; align-items: center;">
           <span class="badge badge-info" style="font-size: 0.68rem; padding: 1px 5px;">proxy</span>
-          <code class="nowrap" style="font-size: 0.8125rem;">{{ e.egress[6:] }}</code>
+          <code style="font-size: 0.8125rem;">{{ e.egress[6:] }}</code>
         </div>
         {% else %}
-        <code class="nowrap" style="font-size: 0.8125rem;">{{ e.egress }}</code>
+        <code style="font-size: 0.8125rem;">{{ e.egress }}</code>
         {% endif %}
       </td>
-      <td class="nowrap" title="{{ e.ua }}">
+      <td title="{{ e.ua }}" data-label="Browser">
         <span class="mono muted" style="font-size: 0.8125rem;">{{ e.ua|short_ua }}</span>
       </td>
-      <td>
+      <td data-label="Cached Cookies">
         <div class="cookie-pills">
           {% for c in r.cookies %}
           <span class="cookie-pill {{ 'clearance' if c.name == 'cf_clearance' else 'generic' }}"{% if c.sets_lifetime %} title="This cookie sets the entry's lifetime"{% endif %}>{{ c.name }}
@@ -58,14 +56,14 @@
           {% endfor %}
         </div>
       </td>
-      <td class="nowrap muted" style="font-size: 0.8125rem;">{{ e.solved_at|ts }}</td>
-      <td class="nowrap" style="font-size: 0.8125rem;">
+      <td class="muted cookies-ts" style="font-size: 0.8125rem;" data-label="Solved">{{ e.solved_at|ts }}</td>
+      <td class="nowrap" style="font-size: 0.8125rem;" data-label="Expires">
         {{ e.expires_at|ago }}{% if e.expires_at < now %} {{ m.badge("expired") }}{% endif %}
       </td>
-      <td class="nowrap" style="font-size: 0.8125rem;">
+      <td class="cookies-ts" style="font-size: 0.8125rem;" data-label="Last check">
         {% if r.check_at %}{{ r.check_at|ts }} {{ m.badge(r.check_result) if r.check_result else "" }}{% else %}<span class="muted">—</span>{% endif %}
       </td>
-      <td class="nowrap" style="font-size: 0.8125rem;">
+      <td class="nowrap" style="font-size: 0.8125rem;" data-label="Next check">
         {% if refresh_on %}{{ next_at[e.domain]|ago }}{% else %}<span class="muted">off</span>{% endif %}
       </td>
       <td class="actions-cell">

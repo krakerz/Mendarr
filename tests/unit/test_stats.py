@@ -74,3 +74,21 @@ def test_background_failure_not_counted_but_forwarded(tmp_path):
     StatsHooks(s, inner).failure(report)
     assert s.summary(0) == {}
     assert inner.calls == [("failure", report)]
+
+
+def test_hourly_buckets(tmp_path):
+    now = [0.0]
+    s = DomainStats.open(tmp_path / "store.db", clock=lambda: now[0])
+    since = 100_000.0
+    for at, ok in ((since - 1, True), (since + 1800, True), (since + 1800, False), (since + 23.5 * 3600, False)):
+        now[0] = at
+        s.add("a.org", ok)
+    now[0] = since - 10
+    s.add("old.org", True)
+    now[0] = since + 24 * 3600
+    s.add("late.org", True)
+    got = s.hourly(since)
+    assert list(got) == ["a.org"]
+    assert len(got["a.org"]) == 24
+    assert got["a.org"][0] == (1, 1) and got["a.org"][23] == (0, 1)
+    assert got["a.org"][1:23] == [(0, 0)] * 22

@@ -1,6 +1,8 @@
 {% extends "base.html" %}
 {% import "_macros.html" as m with context %}
 {% block title %}Incident #{{ inc.id }}{% endblock %}
+{% block heading %}<span class="nowrap">#{{ inc.id }}</span> <span class="cut">{{ inc.domain }}</span> {{ m.badge(inc.state) }}{% endblock %}
+{% block fact %}<span><span class="num">{{ inc.attempts }}</span> {{ "attempt" if inc.attempts == 1 else "attempts" }}</span><span>{{ inc.opened|ago }}</span>{% endblock %}
 {% block content %}
 <div class="crumbs">
   <a href="/ui/incidents">Incidents</a>
@@ -8,10 +10,7 @@
   <span>#{{ inc.id }}</span>
 </div>
 <div id="incident-live" data-stamp="{{ stamp }}">
-<header class="page-head">
-  <div>
-    <h1><span>#{{ inc.id }}</span> <span>{{ inc.domain }}</span> {{ m.badge(inc.state) }}</h1>
-  </div>
+<div class="page-bar">
   <div class="actions">
     <form method="post" action="/ui/incidents/{{ inc.id }}/retry">{{ m.csrf_field() }}
       <button class="btn btn-sm">{{ m.icon("refresh-cw") }} Heal again now</button></form>
@@ -23,7 +22,7 @@
     {% endif %}
     {% if can_manual %}
     <form method="post" action="/ui/incidents/{{ inc.id }}/manual" style="display: inline-flex; gap: 6px; align-items: center;">{{ m.csrf_field() }}
-      <select name="backend" aria-label="Manual solve backend" style="height: 30px;">
+      <select name="backend" aria-label="Manual solve backend" class="select-sm">
         {% for b in manual_backends %}<option value="{{ b }}"{% if b == manual_default %} selected{% endif %}>{{ b|backend_label }}{% if b == "camoufox" %} (Firefox){% elif b == "patchright" %} (Chromium){% endif %}</option>{% endfor %}
       </select>
       <button class="btn btn-sm btn-primary">{{ m.icon("mouse-pointer-click") }} Solve manually</button></form>
@@ -32,7 +31,7 @@
     <form method="post" action="/ui/incidents/{{ inc.id }}/delete" onsubmit="return confirm('Permanently delete this incident?')">{{ m.csrf_field() }}<button class="btn btn-sm btn-ghost btn-danger">{{ m.icon("trash-2") }} Delete incident</button></form>
     {% endif %}
   </div>
-</header>
+</div>
 
 <div class="card" style="margin-bottom: 24px;">
   <dl class="kv">
@@ -44,13 +43,13 @@
     <dt>Attempts</dt><dd>{{ inc.attempts }}</dd>
     <dt>Opened</dt><dd>{{ inc.opened|ts }} <span class="muted">({{ inc.opened|ago }})</span></dd>
     <dt>Updated</dt><dd>{{ inc.updated|ts }} <span class="muted">({{ inc.updated|ago }})</span></dd>
-    <dt>Closed</dt><dd>{% if inc.closed %}{{ inc.closed|ts }}{% else %}<span class="muted">—</span>{% endif %}</dd>
-    <dt>Next attempt</dt><dd>{{ inc.next_attempt_at|ago }}</dd>
-    <dt>Reason</dt><dd>{{ inc.reason or "—" }}</dd>
+    {% if inc.closed %}<dt>Closed</dt><dd>{{ inc.closed|ts }}</dd>{% endif %}
+    <dt>Next attempt</dt><dd>{% if closed or not inc.next_attempt_at %}<span class="muted">—</span>{% else %}{% set na = inc.next_attempt_at|ago %}{{ "due now" if na.endswith(" ago") else na }}{% endif %}</dd>
+    {% if inc.reason %}<dt>Reason</dt><dd>{{ inc.reason }}</dd>{% endif %}
     <dt>Now</dt><dd>{% if activity %}<span class="live-dot" aria-hidden="true"></span>{{ activity.description }} <span class="muted">({{ activity.elapsed_s }}s)</span>{% else %}<span class="muted">idle</span>{% endif %}</dd>
-    <dt>Note</dt><dd>{{ inc.note or "—" }}</dd>
+    {% if inc.note %}<dt>Note</dt><dd>{{ inc.note }}</dd>{% endif %}
     <dt>Backend</dt><dd>{% if backend.name %}<span class="badge mono">{{ backend.name|backend_label }}</span>{% if backend.note %} <span class="muted">({{ backend.note }})</span>{% endif %}{% else %}<span class="muted">—</span>{% endif %}</dd>
-    <dt>Plugin</dt><dd>{% if plugin_scope %}<a class="mono" href="/ui/plugins/{{ plugin_scope|urlencode }}">{{ inc.plugin }}</a>{% else %}<code>{{ inc.plugin }}</code>{% endif %}</dd>
+    <dt>Plugin</dt><dd>{% if plugin_scope %}<a class="mono" href="/ui/plugins/{{ plugin_scope|urlencode }}">{{ inc.plugin }}</a>{% elif inc.plugin %}<code>{{ inc.plugin }}</code>{% else %}<span class="muted">—</span>{% endif %}</dd>
   </dl>
 </div>
 

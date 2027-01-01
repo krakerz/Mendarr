@@ -15,6 +15,7 @@ healer:
   auto_promote: true        # candidates promote themselves after enough passing replays
   auto_promote_after: 3     # passing replays (confirmations) needed
   confirm_interval_s: 6h    # each candidate is re-checked on a recent real URL at most this often
+  mended_window: 12h        # Overview marks a domain "mended" this long after the healer fixed it
 
 escalation:
   auto_attempts: 2          # 1 = replay the active plugin, 2 = also with the other browser backend

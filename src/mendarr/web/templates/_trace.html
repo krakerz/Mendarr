@@ -1,7 +1,7 @@
 {% import "_macros.html" as m with context %}
 {% set meta = trace.meta %}
 <div class="card" style="margin-bottom: 24px;">
-  <div class="split">
+  <div class="trace-split">
     <div>
       {% if meta.has_screenshot %}
       <a href="/ui/traces/{{ trace.id }}/screenshot.png" target="_blank" title="View full screenshot">
@@ -12,19 +12,19 @@
       {% endif %}
     </div>
     <dl class="kv">
-      <dt>Failure kind</dt><dd><code>{{ meta.kind }}</code></dd>
-      <dt>Failure</dt><dd><code>{{ meta.failure }}</code></dd>
-      <dt>Detail</dt><dd>{{ meta.detail or "—" }}</dd>
+      <dt>Failure kind</dt><dd>{% if meta.kind %}<code>{{ meta.kind }}</code>{% else %}<span class="muted">—</span>{% endif %}</dd>
+      <dt>Failure</dt><dd>{% if meta.failure %}<code>{{ meta.failure }}</code>{% else %}<span class="muted">—</span>{% endif %}</dd>
+      {% if meta.detail %}<dt>Detail</dt><dd>{{ meta.detail }}</dd>{% endif %}
       <dt>Final URL</dt><dd>{% if meta.final_url %}<code>{{ meta.final_url }}</code>{% else %}<span class="muted">—</span>{% endif %}</dd>
       <dt>Status code</dt><dd><span class="tnum">{{ meta.status }}</span></dd>
-      <dt>Page title</dt><dd>{{ meta.title or "—" }}</dd>
+      {% if meta.title %}<dt>Page title</dt><dd>{{ meta.title }}</dd>{% endif %}
       <dt>Backend</dt><dd>{% if meta.backend %}<span class="badge mono">{{ meta.backend|backend_label }}</span>{% else %}<span class="muted">unknown</span>{% endif %}</dd>
-      <dt>Active plugin</dt><dd><code>{{ meta.plugin }}</code></dd>
-      <dt>Challenge seen</dt><dd>{{ meta.challenge_seen }}</dd>
+      <dt>Active plugin</dt><dd>{% if meta.plugin %}<code>{{ meta.plugin }}</code>{% else %}<span class="muted">—</span>{% endif %}</dd>
+      <dt>Challenge seen</dt><dd>{{ "Yes" if meta.challenge_seen else "No" }}</dd>
       <dt>Click count</dt><dd><span class="tnum">{{ meta.clicks }}</span></dd>
-      <dt>Error</dt><dd>{% if meta.error %}<code>{{ meta.error.type }}</code>: {{ meta.error.detail }}{% else %}<span class="muted">—</span>{% endif %}</dd>
+      {% if meta.error %}<dt>Error</dt><dd><code>{{ meta.error.type }}</code>: {{ meta.error.detail }}</dd>{% endif %}
       <dt>Timestamp</dt><dd>{{ meta.at|ts }} <span class="muted">({{ meta.at|ago }})</span></dd>
-      <dt>Headers</dt><dd>{% for k, v in (meta.headers or {}).items() %}<code>{{ k }}</code>: {{ v }}<br>{% else %}<span class="muted">—</span>{% endfor %}</dd>
+      {% if meta.headers %}<dt>Headers</dt><dd>{% for k, v in meta.headers.items() %}<code>{{ k }}</code>: {{ v }}<br>{% endfor %}</dd>{% endif %}
     </dl>
   </div>
 </div>
@@ -56,11 +56,11 @@
       <tbody>
       {% for n in network %}
       <tr{% if not n.status or n.status >= 400 %} class="bad"{% endif %}>
-        <td><span class="tnum">{{ n.status or "ERR" }}</span></td>
-        <td><code>{{ n.type }}</code></td>
-        <td title="{{ n.url }}"><span class="truncate" style="max-width: 60ch;">{{ n.url }}</span></td>
-        <td>{{ n.cf or "—" }}</td>
-        <td>{{ n.failure or "—" }}</td>
+        <td data-label="Status"><span class="tnum">{{ n.status or "ERR" }}</span></td>
+        <td data-label="Type"><code>{{ n.type }}</code></td>
+        <td title="{{ n.url }}" data-label="URL"><span class="truncate" style="max-width: 60ch;">{{ n.url }}</span></td>
+        <td data-label="Cloudflare">{{ n.cf or "—" }}</td>
+        <td data-label="Failure">{{ n.failure or "—" }}</td>
       </tr>
       {% else %}
       <tr><td colspan="5" class="muted">No network requests captured.</td></tr>

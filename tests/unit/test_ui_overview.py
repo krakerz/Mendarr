@@ -53,7 +53,7 @@ def test_active_solves_empty_and_populated(ui_client):
     page = ui_client.get("/ui").text
     assert 'id="active-solves"' in page
     assert 'hx-get="/ui/active"' in page
-    assert "In progress" in page  # stat card label
+    assert "Solving now" in page  # stat card label
 
     # Add an active solve
     tok = st.tracker.start(
@@ -71,8 +71,8 @@ def test_active_solves_empty_and_populated(ui_client):
     assert "plugin: active-site.com:1" in r.text
     assert "round 1 via lm-studio" in r.text
     assert "/ui/incidents/99" in r.text
-    assert "badge-solve" in r.text
-    assert "badge-healer" in r.text
+    assert 'title="solve · ' in r.text
+    assert 'title="healer · ' in r.text
 
     # Overview also shows active items
     overview_page = ui_client.get("/ui").text
@@ -186,15 +186,15 @@ def test_overview_hides_unused_domains(ui_client):
         assert shown in page
     for hidden in ("old-solve.org", "old-quiet.org", "old-cache.org"):
         assert hidden not in page
-    assert "3 domains unused for 3+ days are hidden" in page
+    assert "3 domains unused for 3+ days hidden" in page
     assert 'href="/ui?all=1"' in page
-    # the stat card counts every domain
-    assert '<div class="stat-value">8 ' in page and "8 domains" in page
+    # the header fact counts every domain
+    assert '<span class="num">8</span> sites' in page
 
     full = ui_client.get("/ui?all=1").text
     for d in ("old-solve.org", "old-quiet.org", "old-cache.org", "new-solve.org"):
         assert d in full
-    assert "Showing all domains" in full and 'href="/ui"' in full and "are hidden" not in full
+    assert "Showing all domains" in full and 'href="/ui"' in full and "days hidden" not in full
     assert 'hx-get="/ui?all=1"' in full and 'hx-get="/ui"' in page
 
 
@@ -202,7 +202,7 @@ def test_overview_hide_singular_and_all_hidden(ui_client):
     st = ui_client.app.state
     _aged(st, "old-solve.org", 5)
     page = ui_client.get("/ui").text
-    assert "1 domain unused for 3+ days is hidden" in page
+    assert "1 domain unused for 3+ days hidden" in page
     assert "No traffic yet" not in page and "old-solve.org" not in page
     assert "No traffic yet" in _fresh_empty(ui_client)
 
@@ -219,7 +219,7 @@ def test_overview_hide_disabled_and_custom_days(ui_client):
     _aged(st, "old-solve.org", 5)
     _set_days(ui_client, 0)
     page = ui_client.get("/ui").text
-    assert "old-solve.org" in page and "are hidden" not in page and "Showing all" not in page
+    assert "old-solve.org" in page and "days hidden" not in page and "Showing all" not in page
     _set_days(ui_client, 10)
     assert "old-solve.org" in ui_client.get("/ui").text
     _set_days(ui_client, 2)

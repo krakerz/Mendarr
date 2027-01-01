@@ -83,4 +83,4 @@ def test_active_solves_endpoint(session):
     assert 'id="active-solves"' in r.text
     page = session.get("/ui").text
     assert 'hx-get="/ui/active"' in page
-    assert "In progress" in page
+    assert "Solving now" in page

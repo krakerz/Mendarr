@@ -1,37 +1,60 @@
-{% import "_macros.html" as m with context %}
-{% if request.headers.get("hx-request") %}
-<div id="stat-active-val" hx-swap-oob="true" class="stat-value">{{ active_items|length }}</div>
-<div id="stat-active-sub" hx-swap-oob="true" class="stat-sub">{{ "solving now" if active_items else "idle" }}</div>
-{% endif %}
-<section id="active-solves" hx-get="/ui/active" hx-trigger="every 3s" hx-swap="outerHTML">
-  {% if active_items %}
-  <div class="section-head">
-    <h2>In progress <span class="badge badge-running">{{ active_items|length }}</span></h2>
-  </div>
-  <div class="table-wrap">
-    <table class="data">
-      <thead><tr><th>Type</th><th>Domain</th><th>Details</th><th class="num">Elapsed</th></tr></thead>
-      <tbody>
-      {% for item in active_items %}
-      <tr>
-        <td>{{ m.badge(item.type) }}</td>
-        <td class="cell-main">
-          {% if item.incident_id %}
-          <a href="/ui/incidents/{{ item.incident_id }}">{{ item.domain }}</a>
+<section id="active-solves" class="ov" hx-get="/ui/active" hx-trigger="every 3s" hx-swap="outerHTML">
+  <h2 data-slot="title">Solving now</h2>
+  <div class="ov-body">
+    <div class="ov-fig" data-slot="fig">{{ active_items|length }}</div>
+    <div class="ov-lines">
+      {% if active_items %}
+        {% set item0 = active_items[0] %}
+        {% set t0 = item0.type ~ ' · ' ~ item0.description ~ (' · ' ~ item0.url if item0.url else '') %}
+        {% if item0.incident_id %}
+          <a class="ov-line" href="/ui/incidents/{{ item0.incident_id }}" title="{{ t0 }}">
+            <span class="cut">{{ item0.domain }}</span>
+            <span class="num">{{ item0.elapsed_s }}s</span>
+          </a>
+        {% else %}
+          <button type="button" class="ov-line" data-pick="{{ item0.domain }}" title="{{ t0 }}">
+            <span class="cut">{{ item0.domain }}</span>
+            <span class="num">{{ item0.elapsed_s }}s</span>
+          </button>
+        {% endif %}
+        {% if active_items|length == 1 %}
+          <div class="ov-line"><span class="ov-sub cut" title="{{ t0 }}">{{ item0.description or item0.type }}</span></div>
+        {% elif active_items|length == 2 %}
+          {% set item1 = active_items[1] %}
+          {% set t1 = item1.type ~ ' · ' ~ item1.description ~ (' · ' ~ item1.url if item1.url else '') %}
+          {% if item1.incident_id %}
+            <a class="ov-line" href="/ui/incidents/{{ item1.incident_id }}" title="{{ t1 }}">
+              <span class="cut">{{ item1.domain }}</span>
+              <span class="num">{{ item1.elapsed_s }}s</span>
+            </a>
           {% else %}
-          {{ item.domain }}
+            <button type="button" class="ov-line" data-pick="{{ item1.domain }}" title="{{ t1 }}">
+              <span class="cut">{{ item1.domain }}</span>
+              <span class="num">{{ item1.elapsed_s }}s</span>
+            </button>
           {% endif %}
-        </td>
-        <td>
-          <span class="mono">{{ item.description }}</span>
-          {% if item.url %}<span class="muted truncate" title="{{ item.url }}">{{ item.url }}</span>{% endif %}
-        </td>
-        <td class="num nowrap">{{ item.elapsed_s }}s</td>
-      </tr>
-      {% endfor %}
-      </tbody>
-    </table>
+        {% else %}
+          {% set item1 = active_items[1] %}
+          {% set t1 = item1.type ~ ' · ' ~ item1.description ~ (' · ' ~ item1.url if item1.url else '') %}
+          <div class="ov-line ov-line-split">
+            {% if item1.incident_id %}
+              <a class="ov-link" href="/ui/incidents/{{ item1.incident_id }}" title="{{ t1 }}">
+                <span class="cut">{{ item1.domain }}</span>
+                <span class="num">{{ item1.elapsed_s }}s</span>
+              </a>
+            {% else %}
+              <button type="button" class="ov-link" data-pick="{{ item1.domain }}" title="{{ t1 }}">
+                <span class="cut">{{ item1.domain }}</span>
+                <span class="num">{{ item1.elapsed_s }}s</span>
+              </button>
+            {% endif %}
+            <span class="ov-more">+{{ active_items|length - 2 }} more</span>
+          </div>
+        {% endif %}
+      {% else %}
+        <div class="ov-line"><span>Idle</span></div>
+        <div class="ov-line"><span class="ov-sub">No active solves</span></div>
+      {% endif %}
+    </div>
   </div>
-  <div style="margin-bottom: 24px;"></div>
-  {% endif %}
 </section>

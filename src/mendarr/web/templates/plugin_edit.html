@@ -1,6 +1,8 @@
 {% extends "base.html" %}
 {% import "_macros.html" as m with context %}
 {% block title %}Edit {{ scope }}{% endblock %}
+{% block heading %}Edit plugin: <span class="mono">{{ scope }}</span>{% endblock %}
+{% block fact %}<span>{% if from_ref %}from <span class="num">{{ from_ref }}</span>{% else %}new version{% endif %}</span>{% endblock %}
 {% block content %}
 <div class="crumbs">
   <a href="/ui/plugins">Plugins</a>
@@ -9,12 +11,7 @@
   <span>/</span>
   <span>Edit</span>
 </div>
-<header class="page-head">
-  <div>
-    <h1>Edit plugin: <span class="mono">{{ scope }}</span></h1>
-    {% if from_ref %}<p class="page-sub">Based on <code>{{ from_ref }}</code>. Submitting stores a new candidate version; nothing is overwritten.</p>{% endif %}
-  </div>
-</header>
+{% if from_ref %}<p class="page-sub" style="margin: 0 0 16px;">Based on <code>{{ from_ref }}</code>. Submitting stores a new candidate version; nothing is overwritten.</p>{% endif %}
 {% if error %}
 <div class="flash flash-err">
   {{ m.icon("triangle-alert") }}

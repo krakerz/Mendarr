@@ -1,22 +1,21 @@
 {% extends "base.html" %}
 {% import "_macros.html" as m with context %}
 {% block title %}{{ rec.ref }}{% endblock %}
+{% block heading %}<span class="mono cut">{{ rec.ref }}</span> {{ m.badge(rec.status) }}{% endblock %}
+{% block fact %}<span>{{ rec.backend|backend_label }}</span><span>{{ rec.created|ago }}</span>{% endblock %}
 {% block content %}
-<div class="crumbs">
-  <a href="/ui/plugins">Plugins</a>
-  <span>/</span>
-  <a href="/ui/plugins/{{ scope|urlencode }}">{{ scope }}</a>
-  <span>/</span>
-  <span>v{{ rec.version }}</span>
-</div>
-<header class="page-head">
-  <div>
-    <h1><span class="mono">{{ rec.ref }}</span> {{ m.badge(rec.status) }}</h1>
+<div class="page-bar">
+  <div class="crumbs">
+    <a href="/ui/plugins">Plugins</a>
+    <span>/</span>
+    <a href="/ui/plugins/{{ scope|urlencode }}">{{ scope }}</a>
+    <span>/</span>
+    <span>v{{ rec.version }}</span>
   </div>
   <div class="actions">
     {% include "_plugin_actions.html" %}
   </div>
-</header>
+</div>
 
 <div class="card" style="margin-bottom: 24px;">
   <dl class="kv">

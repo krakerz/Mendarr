@@ -140,3 +140,8 @@ def test_backend_order():
     for bad in ("[]", "[camoufox, camoufox]", "[chrome]"):
         with pytest.raises(ValueError):
             parse(f"solver: {{backend_order: {bad}}}")
+
+
+def test_mended_window():
+    assert parse("").healer.mended_window == 43200
+    assert parse("healer:\n  mended_window: 6h\n").healer.mended_window == 21600
