@@ -117,7 +117,7 @@ def _flag(form, key: str) -> bool:
     return form.get(key) is not None
 
 
-_HEALER_DURATIONS = ("poll_s", "llm_wait_s", "give_up_after", "replay_timeout_s", "confirm_interval_s")
+_HEALER_DURATIONS = ("poll_s", "llm_wait_s", "give_up_after", "mended_window", "replay_timeout_s", "confirm_interval_s")
 
 
 def _opt(target: dict, key: str, value: str) -> None:
@@ -211,6 +211,14 @@ def _context(request: Request, text: str | None = None, **extra: object) -> dict
         "path": str(path),
         "text": file_text if text is None else text,
         "file_error": file_error,
+        "saved_at": path.stat().st_mtime if path.exists() else None,
+        "env_vars": {
+            "ui_user": "MENDARR_UI_USER",
+            "ui_password": "MENDARR_UI_PASSWORD",
+            "public_url": "MENDARR_PUBLIC_URL",
+            "data_dir": "MENDARR_DATA_DIR",
+            "healer_enabled": "MENDARR_HEALER_ENABLED",
+        },
         "cfg": cfg,
         "env": {
             "healer_enabled": st.healer_enabled,
@@ -274,7 +282,7 @@ async def _edit(request: Request, mutate: Callable[[dict, object], None], messag
     except _Bad as e:
         if e.status == 404:
             return error_page(request, 404, str(e))
-        return _page(request, 400, error=str(e))
+        return _page(request, 400, error=str(e), anchor=anchor)
     return _saved(message, anchor)
 
 
@@ -672,7 +680,7 @@ async def raw_save(request: Request, text: str = Form("")) -> Response:
     with _LOCK:
         err = _write(_path(request), text)
     if err:
-        return _page(request, 400, error=err, text=text)
+        return _page(request, 400, error=err, text=text, anchor="raw")
     return _saved("Saved mendarr.yml", "raw")
 
 

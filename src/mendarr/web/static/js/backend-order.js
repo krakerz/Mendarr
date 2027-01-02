@@ -55,6 +55,7 @@
       return;
     }
     render();
+    root.dispatchEvent(new Event("change", { bubbles: true }));
   });
 
   var drag = null;
@@ -104,6 +105,7 @@
     var to = ids.indexOf(t.dataset.id);
     ids.splice(after(t, e) ? to + 1 : to, 0, id);
     render();
+    root.dispatchEvent(new Event("change", { bubbles: true }));
   }
   root.addEventListener("pointerup", function (e) { endDrag(e, true); });
   root.addEventListener("pointercancel", function (e) { endDrag(e, false); });

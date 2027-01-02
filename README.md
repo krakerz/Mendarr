@@ -359,6 +359,7 @@ healer:
   auto_promote: true       # candidates promote themselves after enough passing replays; also on the Settings page
   auto_promote_after: 3    # passing replays (confirmations) needed
   confirm_interval_s: 6h   # each candidate is re-checked on a recent real URL at most this often
+  mended_window: 12h       # Overview marks a domain "mended" this long after the healer fixed it; also on the Settings page
 
 cookies:
   refresh_interval: 6h     # 0 = off; overrides MENDARR_COOKIE_REFRESH_INTERVAL

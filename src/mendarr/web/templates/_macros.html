@@ -1,6 +1,19 @@
 {% macro icon(name, cls="") -%}
 <svg class="icon {{ cls }}" aria-hidden="true" focusable="false"><use href="/ui/static/vendor/lucide/sprite.svg?v={{ asset_v }}#{{ name }}"></use></svg>
 {%- endmacro %}
+{% macro glyph(name, cls="ic-20") -%}
+<svg class="ic {{ cls }}" viewBox="0 0 24 24" aria-hidden="true" focusable="false">{%- if name == "gear" -%}
+<path d="M10.4 5 10.6 2.1h2.8L13.6 5l2.2.9 2.2-1.9 2 2-1.9 2.2.9 2.2 2.9.2v2.8l-2.9.2-.9 2.2 1.9 2.2-2 2-2.2-1.9-2.2.9-.2 2.9h-2.8L10.4 19l-2.2-.9L6 20l-2-2 1.9-2.2L5 13.6l-2.9-.2v-2.8L5 10.4l.9-2.2L4 6l2-2 2.2 1.9z"/><circle class="cut-s" cx="12" cy="12" r="2.5"/>
+{%- elif name == "on" -%}
+<path d="M13 2 4 14h7l-1 8 9-12h-7z"/>
+{%- elif name == "off" -%}
+<circle cx="12" cy="12" r="9"/><path class="cut-s" d="M8 12h8"/>
+{%- elif name == "check" -%}
+<path d="M12 3 20 6v6c0 5-4 8-8 9-4-1-8-4-8-9V6z"/><path class="cut-s" d="m8.5 12 2.5 2.5 4.5-5"/>
+{%- elif name == "box" -%}
+<path d="m3 7 9-4 9 4v10l-9 4-9-4z"/><path class="cut-s" d="m3 7 9 4 9-4M12 11v10"/>
+{%- endif -%}</svg>
+{%- endmacro %}
 {% macro csrf_field() -%}
 <input type="hidden" name="csrf" value="{{ request.state.csrf|default('') }}">
 {%- endmacro %}

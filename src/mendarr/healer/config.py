@@ -116,6 +116,7 @@ class HealerTuning(_Model):
     auto_promote: bool = True  # candidates promote themselves after enough passing replays
     auto_promote_after: int = Field(3, ge=1)  # passing replays (confirmations) needed
     confirm_interval_s: Duration = 21600  # each candidate is re-checked at most this often
+    mended_window: Duration = 43200  # Overview shows a healer fix as "mended" this long
 
 
 class LlmConfig(_Model):

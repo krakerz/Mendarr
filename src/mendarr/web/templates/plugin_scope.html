@@ -1,15 +1,14 @@
 {% extends "base.html" %}
 {% import "_macros.html" as m with context %}
 {% block title %}Plugin: {{ scope }}{% endblock %}
+{% block heading %}Plugin: <span class="mono">{{ scope }}</span>{% endblock %}
+{% block fact %}<span><span class="num">{{ recs|length }}</span> {{ "version" if recs|length == 1 else "versions" }}</span>{% endblock %}
 {% block content %}
-<div class="crumbs">
-  <a href="/ui/plugins">Plugins</a>
-  <span>/</span>
-  <span>{{ scope }}</span>
-</div>
-<header class="page-head">
-  <div>
-    <h1>Plugin: <span class="mono">{{ scope }}</span></h1>
+<div class="page-bar">
+  <div class="crumbs">
+    <a href="/ui/plugins">Plugins</a>
+    <span>/</span>
+    <span>{{ scope }}</span>
   </div>
   <div class="actions">
     <a class="btn btn-sm btn-primary" href="/ui/plugins/{{ scope|urlencode }}/edit">{{ m.icon("pencil") }} Edit as new</a>
@@ -23,7 +22,7 @@
     <form method="post" action="/ui/plugins/{{ scope }}/delete" onsubmit="return confirm('Delete entire plugin scope {{ scope|e }}?')">{{ m.csrf_field() }}<button class="btn btn-sm btn-ghost btn-danger">{{ m.icon("trash-2") }} Delete scope</button></form>
     {% endif %}
   </div>
-</header>
+</div>
 
 {% if versions|length > 1 %}
 <div class="card" style="margin-bottom: 24px; padding: 14px 18px;">
@@ -41,7 +40,6 @@
 <section class="card" style="margin-bottom: 24px;">
   <div class="card-head">
     <h2>{{ m.icon("settings") }} Browser</h2>
-    <span class="badge {{ 'badge-on' if webgl_effective else 'badge-off' }}">{{ "WebGL on" if webgl_effective else "WebGL blocked" }}</span>
   </div>
   <p class="webgl-status">WebGL: <strong>{{ "on" if webgl_effective else "blocked" }}</strong> <span class="muted">({{ "global setting" if site_webgl is none else "site setting" }})</span></p>
   <form method="post" action="/ui/plugins/{{ scope|urlencode }}/webgl" class="row webgl-form">
@@ -63,29 +61,29 @@
   </div>
   {% if recs %}
   <div class="table-wrap">
-    <table class="data">
+    <table class="data scope-table">
       <thead><tr><th>Version</th><th>Status</th><th>Author</th><th>Backend</th><th>Created</th><th>Success rate</th><th>Parent</th><th>Notes</th><th class="actions-cell"></th></tr></thead>
       <tbody>
       {% for r in recs %}
       <tr>
-        <td class="cell-main"><a class="mono" href="/ui/plugins/{{ scope|urlencode }}/v{{ r.version }}">v{{ r.version }}</a></td>
-        <td class="nowrap">{{ m.badge(r.status) }}{% if r.status == "candidate" %} <span class="muted" title="Passing replays counted toward auto-promotion">{{ r.confirmations }}/{{ confirm_after }}</span>{% endif %}</td>
-        <td><code>{{ r.author }}</code></td>
-        <td><code>{{ r.backend|backend_label }}</code></td>
-        <td class="nowrap">{{ r.created|ts }}</td>
-        <td><span class="tnum">{{ pct(r.ok, r.fail) }}</span> <span class="muted">({{ r.ok }}/{{ r.fail }})</span></td>
-        <td>{{ ("v" ~ r.parent) if r.parent else "<span class='muted'>—</span>"|safe }}</td>
-        <td title="{{ r.notes }}"><span class="truncate">{{ r.notes }}</span></td>
+        <td class="cell-main" data-label="Version"><a class="mono" href="/ui/plugins/{{ scope|urlencode }}/v{{ r.version }}">v{{ r.version }}</a></td>
+        <td class="nowrap" data-label="Status">{{ m.badge(r.status) }}{% if r.status == "candidate" %} <span class="muted" title="Passing replays counted toward auto-promotion">{{ r.confirmations }}/{{ confirm_after }}</span>{% endif %}</td>
+        <td data-label="Author"><code>{{ r.author }}</code></td>
+        <td data-label="Backend"><code>{{ r.backend|backend_label }}</code></td>
+        <td class="scope-ts" data-label="Created">{{ r.created|ts }}</td>
+        <td data-label="Success rate"><span class="tnum">{{ pct(r.ok, r.fail) }}</span> <span class="muted">({{ r.ok }}/{{ r.fail }})</span></td>
+        <td data-label="Parent">{{ ("v" ~ r.parent) if r.parent else "<span class='muted'>—</span>"|safe }}</td>
+        <td title="{{ r.notes }}" data-label="Notes"><span class="truncate">{{ r.notes or "—" }}</span></td>
         <td class="actions-cell">
           <span class="actions" style="justify-content: flex-end;">
             {% if r.status in ("candidate", "retired") %}
             <form method="post" action="/ui/plugins/{{ scope|urlencode }}/promote">{{ m.csrf_field() }}<input type="hidden" name="version" value="{{ r.version }}"><button class="btn btn-sm btn-ghost" style="color: var(--green);" title="Promote to active">{{ m.icon("circle-check") }} Promote</button></form>
             {% endif %}
             {% if r.status == "candidate" %}
-            <form method="post" action="/ui/plugins/{{ scope|urlencode }}/reject">{{ m.csrf_field() }}<input type="hidden" name="version" value="{{ r.version }}"><button class="btn btn-sm btn-ghost btn-danger" title="Reject candidate">{{ m.icon("trash-2") }} Reject</button></form>
+            <form method="post" action="/ui/plugins/{{ scope|urlencode }}/reject">{{ m.csrf_field() }}<input type="hidden" name="version" value="{{ r.version }}"><button class="btn btn-sm btn-ghost btn-danger" title="Reject candidate">{{ m.icon("x") }} Reject</button></form>
             {% endif %}
             {% if r.status != 'active' %}
-            <form method="post" action="/ui/plugins/{{ scope }}/v{{ r.version }}/delete" onsubmit="return confirm('Delete {{ r.ref }}?')">{{ m.csrf_field() }}<button class="btn btn-sm btn-ghost btn-danger" title="Delete version">{{ m.icon("trash-2") }}</button></form>
+            <form method="post" action="/ui/plugins/{{ scope }}/v{{ r.version }}/delete" onsubmit="return confirm('Delete {{ r.ref }}?')">{{ m.csrf_field() }}<button class="btn btn-sm btn-ghost btn-danger" title="Delete version" aria-label="Delete version">{{ m.icon("trash-2") }}</button></form>
             {% endif %}
             {% set base = r.parent if r.parent else (r.version - 1) %}
             {% if base >= 1 and base != r.version %}<a class="btn btn-sm btn-ghost" href="/ui/plugins/{{ scope|urlencode }}/diff?a={{ base }}&amp;b={{ r.version }}" title="Diff vs v{{ base }}">{{ m.icon("git-compare") }} Diff</a>{% endif %}

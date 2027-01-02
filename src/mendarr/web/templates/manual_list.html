@@ -1,13 +1,14 @@
 {% extends "base.html" %}
 {% import "_macros.html" as m with context %}
 {% block title %}Manual solve{% endblock %}
+{% block fact -%}
+{% set active_n = sessions|selectattr('active')|list|length -%}
+<span><span class="num">{{ active_n }}</span> active</span>{% if sessions %}<span><span class="num">{{ sessions|length }}</span> total</span>{% endif %}
+{%- endblock %}
 {% block content %}
-<header class="page-head">
-  <div>
-    <h1>Manual solve</h1>
-    <p class="page-sub">Interactive browser sessions for human-assisted challenge clearance.</p>
-  </div>
-  {% set finished_sessions = sessions|rejectattr('active')|list %}
+{% set finished_sessions = sessions|rejectattr('active')|list %}
+<div class="page-bar">
+  <p class="page-sub">Interactive browser sessions for human-assisted challenge clearance.</p>
   {% if finished_sessions %}
   <div class="actions">
     <form method="post" action="/ui/manual/clear">
@@ -16,7 +17,7 @@
     </form>
   </div>
   {% endif %}
-</header>
+</div>
 {% if error %}<p class="flash flash-err">{{ m.icon("triangle-alert") }}<span>{{ error }}</span></p>{% endif %}
 
 <div class="card" style="margin-bottom: 24px;">

@@ -5,6 +5,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.7.0] — 2027-01-01
+
+### Added
+- Redesigned dashboard: a still frame with a word sidebar and a fixed header, Overview cards (Failing now, Mended, Solving now, Egress with the country flag), domain rows with a 24 h ok/fail strip, and a fixed detail panel for the picked site. Light and dark themes; the theme follows the system until you pick one.
+- Sites the healer fixed (LLM fix, backend switch, agent fix, pending or cross-site copy, auto-promote) show as **Mended** for `healer.mended_window` (default 12h, Settings → Healer). A rollback clears it.
+- Settings as even rows with an editing panel; environment-set values (user, public URL, data directory) show read-only with their variable name, and the header shows when the config was last saved. A field that fails validation keeps its value and shows the error under it.
+- Incidents, Plugins, Cookies, Manual solve, Trace, Login and Error pages use the new frame; on phones, tables turn into stacked cards. Overdue attempts read "due now", and empty fields show a dash.
+
 ## [1.6.0] — 2026-12-31
 
 ### Added

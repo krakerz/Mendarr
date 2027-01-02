@@ -1,29 +1,29 @@
-{% import "_macros.html" as m with context %}
-<div class="stat-top">
-  <span class="stat-label">Egress</span>
-  <div class="egress-top-right">
+{% set failed = stale or ip in ("unknown", "worker unavailable") %}
+<section class="ov stat-egress{{ ' fail' if failed }}" hx-get="/ui/egress" hx-swap="outerHTML">
+  <h2 data-slot="title">
+    <span>Egress</span>
     {% if country %}
-    <span class="egress-country-tag" title="{{ country | country_name }} ({{ country }})">
-      <span class="flag">{{ country | flag }}</span>
-      <span>{{ country }}</span>
-    </span>
+    <span class="ov-flag" title="{{ country|country_name }}"><span aria-hidden="true">{{ country|flag }}</span> {{ country|country_name }}</span>
     {% endif %}
-    <span class="stat-icon {{ 'green' if proxy else 'accent' }}" title="{% if proxy %}via {{ proxy }}{% else %}direct connection{% endif %}">
-      {{ m.icon("wifi") }}
-    </span>
+  </h2>
+  <div class="ov-body">
+    <div class="ov-fig{{ ' is-stale' if failed }}" data-slot="fig">
+      {%- if country -%}
+        <span title="{{ country|country_name }}{% if failed %} (stale){% endif %}" aria-label="{{ country|country_name }} ({{ country }}){% if failed %}, stale{% endif %}">{{ country }}</span>
+      {%- else -%}
+        —
+      {%- endif -%}
+    </div>
+    <div class="ov-lines">
+      <div class="ov-line"><span class="num cut" title="{{ ip }}">{{ ip }}</span></div>
+      {% if stale %}
+        <div class="ov-line"><span class="ov-sub ov-wrap" title="The last lookup failed; showing the last known address">stale · checked {{ checked_at|ago }}</span></div>
+      {% elif ip in ("unknown", "worker unavailable") %}
+        <div class="ov-line"><span class="ov-sub ov-wrap">unavailable</span></div>
+      {% else %}
+        {% set route = ((proxy.split("://")[0] if "://" in proxy else "http") ~ ' proxy') if proxy else 'direct' %}
+        <div class="ov-line"><span class="ov-sub ov-wrap" title="{{ ('via ' ~ proxy.split('://')[-1].split('@')[-1]) if proxy else 'direct' }}{% if checked_at %} · checked {{ checked_at|ago }}{% endif %}">{{ route }}{% if checked_at %} · {{ checked_at|ago }}{% endif %}</span></div>
+      {% endif %}
+    </div>
   </div>
-</div>
-<div class="stat-value sm" title="{{ ip }}">
-  <span class="egress-ip">{{ ip }}</span>
-</div>
-<div class="stat-sub" title="{% if proxy %}via {{ proxy }}{% else %}direct connection{% endif %}">
-  {% if stale %}
-    <span class="egress-route" title="The last lookup failed; showing the last known address"><span class="egress-dot grey"></span><span>stale · checked {{ checked_at|ago }}</span></span>
-  {% elif proxy %}
-    <span class="egress-route"><span class="egress-dot green"></span><span class="truncate">via {{ proxy | replace("http://", "") | replace("https://", "") }}</span></span>
-  {% elif ip in ("unknown", "worker unavailable") %}
-    <span class="egress-route"><span class="egress-dot grey"></span><span>unavailable</span></span>
-  {% else %}
-    <span class="egress-route"><span class="egress-dot blue"></span><span>direct connection</span></span>
-  {% endif %}
-</div>
+</section>

@@ -30,6 +30,9 @@ Status = Literal["candidate", "active", "retired", "rejected"]
 _SCOPE = re.compile(r"^(?=.{1,253}$)[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$")
 _CLOSED_INCIDENTS = ("solved", "gave_up")
 OPEN_INCIDENTS = ("open", "healing", "escalated", "manual")
+# how the healer mended a domain; rollbacks and human promotes are never mends
+MendHow = Literal["llm", "agent", "switch", "pending", "cross", "auto_promote"]
+_MEND_KEEP_S = 30 * 86400
 # M3 columns, added in place to M2 databases ("window" is an SQL keyword, hence heal_window)
 _INCIDENT_EXTRA = (
     ("kind", "TEXT NOT NULL DEFAULT ''"),
@@ -78,6 +81,10 @@ CREATE TABLE IF NOT EXISTS attempts (
 CREATE INDEX IF NOT EXISTS attempts_by_incident ON attempts (incident);
 CREATE TABLE IF NOT EXISTS heal_days (
   domain TEXT NOT NULL, day TEXT NOT NULL, rounds INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (domain, day));
+CREATE TABLE IF NOT EXISTS mends (
+  domain TEXT NOT NULL, at REAL NOT NULL, scope TEXT NOT NULL, version INTEGER NOT NULL,
+  how TEXT NOT NULL, incident INTEGER);
+CREATE INDEX IF NOT EXISTS mends_by_at ON mends (at);
 """
 
 
@@ -692,6 +699,30 @@ class PluginStore:
         with self._lock:
             self._conn.execute(f"UPDATE incidents SET {sets} WHERE id=?", (*cols.values(), iid))
             self._conn.commit()
+
+    def add_mend(self, domain: str, rec: PluginRecord, how: MendHow, incident: int | None = None) -> None:
+        now = self._clock()
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO mends (domain, at, scope, version, how, incident) VALUES (?, ?, ?, ?, ?, ?)",
+                (domain, now, rec.scope, rec.version, how, incident),
+            )
+            self._conn.execute("DELETE FROM mends WHERE at < ?", (now - _MEND_KEEP_S,))
+            self._conn.commit()
+
+    def mends(self, since: float) -> dict[str, dict]:
+        """The newest mend per domain since `since` whose plugin version is still active."""
+        with self._lock:
+            rows = _dicts(
+                self._conn.execute(
+                    "SELECT m.domain, m.at, m.scope, m.version, m.how, m.incident FROM mends m "
+                    "JOIN plugins p ON p.scope = m.scope AND p.version = m.version "
+                    "WHERE p.status = 'active' AND m.at >= ? ORDER BY m.at, m.rowid",
+                    (since,),
+                )
+            )
+        # oldest first, so the newest mend of a domain wins
+        return {r.pop("domain"): dict(r, ref=f"{r['scope']}@v{r['version']}") for r in rows}
 
     def resolve_domain(self, domain: str, note: str) -> list[int]:
         marks = ",".join("?" * len(_CLOSED_INCIDENTS))

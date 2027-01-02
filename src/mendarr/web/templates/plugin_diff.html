@@ -1,22 +1,21 @@
 {% extends "base.html" %}
 {% import "_macros.html" as m with context %}
 {% block title %}Diff {{ scope }}{% endblock %}
+{% block heading %}Diff: <span class="mono">{{ a.ref }}</span> <span class="muted">→</span> <span class="mono">{{ b.ref }}</span>{% endblock %}
+{% block fact %}<span><span class="num">{{ lines|length }}</span> {{ "line" if lines|length == 1 else "lines" }}</span>{% endblock %}
 {% block content %}
-<div class="crumbs">
-  <a href="/ui/plugins">Plugins</a>
-  <span>/</span>
-  <a href="/ui/plugins/{{ scope|urlencode }}">{{ scope }}</a>
-  <span>/</span>
-  <span>Diff</span>
-</div>
-<header class="page-head">
-  <div>
-    <h1>Diff: <span class="mono">{{ a.ref }}</span> <span class="muted">→</span> <span class="mono">{{ b.ref }}</span></h1>
+<div class="page-bar">
+  <div class="crumbs">
+    <a href="/ui/plugins">Plugins</a>
+    <span>/</span>
+    <a href="/ui/plugins/{{ scope|urlencode }}">{{ scope }}</a>
+    <span>/</span>
+    <span>Diff</span>
   </div>
   <div class="actions">
     <a class="btn btn-sm" href="/ui/plugins/{{ scope|urlencode }}">Back to {{ scope }}</a>
   </div>
-</header>
+</div>
 {% if lines %}
 <pre class="diff">{% for cls, t in lines %}<span class="{{ cls }}">{{ t }}</span>{% endfor %}</pre>
 {% else %}

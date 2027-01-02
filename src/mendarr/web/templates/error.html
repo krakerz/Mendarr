@@ -1,15 +1,12 @@
 {% extends "base.html" %}
 {% import "_macros.html" as m with context %}
 {% block title %}{{ code }}{% endblock %}
+{% block heading %}Error{% endblock %}
+{% block fact %}<span>HTTP <span class="num">{{ code }}</span></span>{% endblock %}
 {% block content %}
-<div class="empty" style="padding: 60px 20px; max-width: 500px; margin: 40px auto;">
-  <span class="brand-mark" style="background: var(--red-bg); color: var(--red); width: 48px; height: 48px; border-radius: 12px; margin-bottom: 8px;">
-    {{ m.icon("triangle-alert", "icon-lg") }}
-  </span>
-  <h1 style="font-size: 2rem; font-variant-numeric: tabular-nums;">{{ code }}</h1>
-  <p style="color: var(--fg); font-size: 1rem; margin-top: 4px;">{{ message }}</p>
-  <div style="margin-top: 16px;">
-    <a class="btn btn-primary" href="/ui">{{ m.icon("layout-dashboard") }} Back to Overview</a>
-  </div>
+<div class="card error-body">
+  {% if not user %}<p class="error-code muted">HTTP <span class="num">{{ code }}</span></p>{% endif %}
+  <p class="error-msg">{{ message }}</p>
+  <p class="error-action"><a class="btn btn-primary" href="/ui">Back to Overview</a></p>
 </div>
 {% endblock %}

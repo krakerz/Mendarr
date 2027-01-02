@@ -1,13 +1,9 @@
 {% extends "base.html" %}
 {% import "_macros.html" as m with context %}
 {% block title %}Plugins{% endblock %}
+{% block fact %}<span><span class="num">{{ rows|length }}</span> {{ "scope" if rows|length == 1 else "scopes" }}</span>{% endblock %}
 {% block content %}
-<header class="page-head">
-  <div>
-    <h1>Plugins</h1>
-    <p class="page-sub">Domain-scoped solver plugins and automated repair candidates.</p>
-  </div>
-</header>
+<p class="page-sub" style="margin: 0 0 16px;">Domain-scoped solver plugins and automated repair candidates.</p>
 
 <div class="card" style="margin-bottom: 24px;">
   <div class="card-head">
@@ -32,17 +28,13 @@
       <tbody>
       {% for row in rows %}
       <tr>
-        <td class="cell-main nowrap"><span class="scope-cell"><a class="mono" href="/ui/plugins/{{ row.scope|urlencode }}">{{ row.scope }}</a>{% if row.webgl %}<span class="badge badge-on">WebGL on</span>{% endif %}</span></td>
-        <td>{% if row.active %}<code>{{ row.active.ref }}</code>{% else %}<span class="muted">—</span>{% endif %}</td>
-        <td class="num">{{ row.versions }}</td>
-        <td class="num">{% if row.candidates %}{{ m.badge("candidate") }} {{ row.candidates }}{% else %}<span class="muted">0</span>{% endif %}</td>
-        <td>{% if row.active %}<span class="tnum">{{ pct(row.active.ok, row.active.fail) }}</span> <span class="muted">({{ row.active.ok }}/{{ row.active.fail }})</span>{% else %}<span class="muted">—</span>{% endif %}</td>
-        <td class="nowrap">{{ row.newest|ago }}</td>
-        <td class="actions-cell">
-          {% if row.scope != '_default' %}
-          <form method="post" action="/ui/plugins/{{ row.scope }}/delete" onsubmit="return confirm('Delete entire plugin scope {{ row.scope|e }}?')">{{ m.csrf_field() }}<button class="btn btn-sm btn-ghost btn-danger" title="Delete scope">{{ m.icon("trash-2") }}</button></form>
-          {% endif %}
-        </td>
+        <td class="cell-main nowrap" data-label="Scope"><span class="scope-cell"><a class="mono" href="/ui/plugins/{{ row.scope|urlencode }}">{{ row.scope }}</a>{% if row.webgl %}<span class="badge badge-on">WebGL on</span>{% endif %}</span></td>
+        <td data-label="Active version">{% if row.active %}<code>{{ row.active.ref }}</code>{% else %}<span class="muted">—</span>{% endif %}</td>
+        <td class="num" data-label="Versions">{{ row.versions }}</td>
+        <td class="num" data-label="Candidates">{% if row.candidates %}{{ m.badge("candidate") }} {{ row.candidates }}{% else %}<span class="muted">0</span>{% endif %}</td>
+        <td data-label="Success rate">{% if row.active %}<span class="tnum">{{ pct(row.active.ok, row.active.fail) }}</span> <span class="muted">({{ row.active.ok }}/{{ row.active.fail }})</span>{% else %}<span class="muted">—</span>{% endif %}</td>
+        <td class="nowrap" data-label="Newest">{{ row.newest|ago }}</td>
+        <td class="actions-cell">{%- if row.scope != '_default' -%}<form method="post" action="/ui/plugins/{{ row.scope }}/delete" onsubmit="return confirm('Delete entire plugin scope {{ row.scope|e }}?')">{{ m.csrf_field() }}<button class="btn btn-sm btn-ghost btn-danger" title="Delete scope" aria-label="Delete scope">{{ m.icon("trash-2") }}</button></form>{%- endif -%}</td>
       </tr>
       {% endfor %}
       </tbody>

@@ -212,7 +212,7 @@ def test_csrf_required(ui_client):
 def test_credentials_card_renders(ui_client):
     r = ui_client.get("/ui/settings")
     assert r.status_code == 200
-    assert "Credentials / Dashboard User" in r.text
+    assert "Dashboard user" in r.text
     assert "MENDARR_UI_USER" in r.text
     assert "MENDARR_UI_PASSWORD" in r.text
 

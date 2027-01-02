@@ -8,52 +8,87 @@
   <title>{% block title %}Mendarr{% endblock %} · Mendarr</title>
   <link rel="icon" href="/ui/static/favicon.svg?v={{ asset_v }}" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/ui/static/apple-touch-icon.png?v={{ asset_v }}">
+  <script>
+    (function () {
+      var t = "";
+      try { t = localStorage.getItem("mendarr.theme") || ""; } catch (e) {}
+      if (t !== "light" && t !== "dark") {
+        t = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+      }
+      document.documentElement.dataset.theme = t;
+    })();
+  </script>
   <link rel="stylesheet" href="/ui/static/app.css?v={{ asset_v }}">
   <script src="/ui/static/vendor/htmx/htmx.min.js?v={{ asset_v }}" defer></script>
   {% block head %}{% endblock %}
 </head>
 <body hx-headers='{"X-CSRF-Token": "{{ request.state.csrf|default('') }}"}'>
 {% set user = request.state.user|default('') %}
-{% block page %}
 {% macro flashes() %}
   {% if request.query_params.get('ok') %}<p class="flash flash-ok">{{ m.icon("circle-check") }}<span>{{ request.query_params.get('ok') }}</span></p>{% endif %}
   {% if request.query_params.get('err') %}<p class="flash flash-err">{{ m.icon("triangle-alert") }}<span>{{ request.query_params.get('err') }}</span></p>{% endif %}
 {% endmacro %}
+{% block page %}
 {% if user %}
-<div class="shell">
-  <aside class="sidebar">
-    <a class="brand" href="/ui"><span class="brand-mark"><img class="mark" src="/ui/static/mark.svg?v={{ asset_v }}" alt=""></span><span>Mendarr</span></a>
-    <div class="nav-label">Monitor</div>
-    {% for key, href, ic, label in [
-        ("overview", "/ui", "layout-dashboard", "Overview"),
-        ("incidents", "/ui/incidents", "siren", "Incidents"),
-        ("manual", "/ui/manual", "mouse-pointer-click", "Manual solve")] %}
-    <a class="nav-link{% if active|default('') == key %} active{% endif %}" href="{{ href }}"{% if active|default('') == key %} aria-current="page"{% endif %}>{{ m.icon(ic) }}<span>{{ label }}</span></a>
-    {% endfor %}
-    <div class="nav-label" style="margin-top: 12px">Manage</div>
-    {% for key, href, ic, label in [
-        ("plugins", "/ui/plugins", "puzzle", "Plugins"),
-        ("cookies", "/ui/cookies", "cookie", "Cookies"),
-        ("settings", "/ui/settings", "settings", "Settings")] %}
-    <a class="nav-link{% if active|default('') == key %} active{% endif %}" href="{{ href }}"{% if active|default('') == key %} aria-current="page"{% endif %}>{{ m.icon(ic) }}<span>{{ label }}</span></a>
-    {% endfor %}
-    <div class="sidebar-foot">
-      <div id="update-slot" hx-get="/ui/updates" hx-trigger="load" hx-swap="innerHTML"></div>
-      <div class="user-row">
-        <span class="avatar">{{ user[:1] }}</span>
-        <span class="user-name">{{ user }}</span>
-        <form method="post" action="/ui/logout">{{ m.csrf_field() }}
-          <button class="btn btn-ghost btn-icon btn-sm" title="Log out" aria-label="Log out">{{ m.icon("log-out") }}</button>
-        </form>
+<div class="app">
+  <aside class="side">
+    <div class="side-in">
+      <a class="brand" href="/ui">
+        <svg class="mark" viewBox="8 8 48 48" aria-hidden="true">
+          <circle cx="32" cy="32" r="18" fill="none" stroke="currentColor" stroke-width="5"/>
+          <g transform="rotate(-45 32 32)">
+            <rect x="12" y="25" width="40" height="14" rx="7" fill="currentColor"/>
+            <rect x="26" y="25" width="12" height="14" fill="var(--accent)"/>
+          </g>
+        </svg>
+        <span>Mendarr</span>
+      </a>
+      <button type="button" class="menu-btn" id="menu-btn" aria-expanded="false" aria-controls="nav-wrap">Menu</button>
+      <div class="nav-wrap" id="nav-wrap">
+        <div class="grp">Monitor</div>
+        <ul class="nav">
+          {% for key, href, label in [
+              ("overview", "/ui", "Overview"),
+              ("incidents", "/ui/incidents", "Incidents"),
+              ("manual", "/ui/manual", "Manual solve")] %}
+          <li><a class="nav-link" href="{{ href }}"{% if active|default('') == key %} aria-current="page"{% endif %}>{{ label }}</a></li>
+          {% endfor %}
+        </ul>
+        <div class="grp">Manage</div>
+        <ul class="nav">
+          {% for key, href, label in [
+              ("plugins", "/ui/plugins", "Plugins"),
+              ("cookies", "/ui/cookies", "Cookies"),
+              ("settings", "/ui/settings", "Settings")] %}
+          <li><a class="nav-link" href="{{ href }}"{% if active|default('') == key %} aria-current="page"{% endif %}>{{ label }}</a></li>
+          {% endfor %}
+        </ul>
+        <div class="side-foot">
+          <button type="button" class="theme-btn" id="theme-btn">
+            <span>Theme</span>
+            <span class="num" id="theme-label">Dark</span>
+          </button>
+          <div id="update-slot" hx-get="/ui/updates" hx-trigger="load" hx-swap="innerHTML"></div>
+          <div class="side-meta">
+            <div class="side-user">
+              <span class="who cut">{{ user }}</span>
+              <form method="post" action="/ui/logout">{{ m.csrf_field() }}
+                <button class="btn btn-ghost btn-icon btn-sm" title="Log out" aria-label="Log out">{{ m.icon("log-out") }}</button>
+              </form>
+            </div>
+            <div class="ver">Mendarr {{ version }} · icons: Lucide (ISC)</div>
+          </div>
+        </div>
       </div>
-      <div class="version">Mendarr {{ version }} · icons: Lucide (ISC)</div>
     </div>
   </aside>
-  <main class="content">
-    <div class="content-inner">
-      {{ flashes() }}
-      {% block content %}{% endblock %}
-    </div>
+  <main>
+    <header class="top">
+      <h1>{% block heading %}{{ self.title() }}{% endblock %}</h1>
+      <p class="top-facts">{% block fact %}{% endblock %}</p>
+    </header>
+    {% block flashes %}{{ flashes() }}{% endblock %}
+    {% block content %}{% endblock %}
   </main>
 </div>
 {% else %}
@@ -66,6 +101,66 @@
 {% endif %}
 {% endblock %}
 {% block scripts %}
+<script>
+  // Theme switch (localStorage["mendarr.theme"]) + phone menu toggle.
+  (function () {
+    var KEY = "mendarr.theme";
+    var label = document.getElementById("theme-label");
+    var prefLight = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)");
+    function effectiveTheme() {
+      var t = document.documentElement.dataset.theme;
+      if (t === "light" || t === "dark") { return t; }
+      return prefLight && prefLight.matches ? "light" : "dark";
+    }
+    function syncLabel(theme) {
+      var eff = (theme === "light" || theme === "dark") ? theme : effectiveTheme();
+      if (label) { label.textContent = eff === "light" ? "Light" : "Dark"; }
+    }
+    syncLabel();
+    if (prefLight && prefLight.addEventListener) {
+      prefLight.addEventListener("change", function () {
+        var saved = "";
+        try { saved = localStorage.getItem(KEY) || ""; } catch (e) {}
+        if (saved !== "light" && saved !== "dark") {
+          var next = prefLight.matches ? "light" : "dark";
+          document.documentElement.dataset.theme = next;
+          syncLabel(next);
+        }
+      });
+    }
+    if (typeof MutationObserver !== "undefined") {
+      new MutationObserver(function () { syncLabel(); }).observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ["data-theme"]
+      });
+    }
+    var small = window.matchMedia && window.matchMedia("(max-width:1000px)");
+    function closeMenu() {
+      document.body.classList.remove("menu-open");
+      var btn = document.getElementById("menu-btn");
+      if (btn) { btn.setAttribute("aria-expanded", "false"); }
+    }
+    document.addEventListener("click", function (e) {
+      if (e.target && e.target.id === "menu-btn") {
+        e.target.setAttribute("aria-expanded", String(document.body.classList.toggle("menu-open")));
+        return;
+      }
+      if (e.target && e.target.closest && e.target.closest("#theme-btn")) {
+        var next = effectiveTheme() === "light" ? "dark" : "light";
+        document.documentElement.dataset.theme = next;
+        try { localStorage.setItem(KEY, next); } catch (err) { /* private mode */ }
+        syncLabel(next);
+        return;
+      }
+      if (document.body.classList.contains("menu-open") && e.target && e.target.closest && e.target.closest(".nav-link")) {
+        closeMenu();
+      }
+    });
+    if (small && small.addEventListener) {
+      small.addEventListener("change", closeMenu);
+    }
+  })();
+</script>
 <script>
   // Update card (GET /ui/updates, stored state only). "Dismiss" hides it for that version only; a newer
   // version shows it again. Storage can be blocked, so every access is wrapped.

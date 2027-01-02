@@ -275,6 +275,7 @@ class Healer:
             self._store.promote(domain, rec.version)
             note = f"backend switch healed it: {rec.ref}"
             self._store.update_incident(iid, state="solved", next_attempt_at=None, note=note)
+            self._store.add_mend(domain, rec, "switch", iid)
             await self._notify(Notice("healed", domain, note, iid, inc["kind"], rec.ref), cfg)
             return True
         return False
@@ -398,6 +399,7 @@ class Healer:
             self._store.update_incident(
                 iid, state="solved", next_attempt_at=None, note=f"healed by {ep.name} ({ep.model}): {rec.ref}"
             )
+            self._store.add_mend(domain, rec, "llm", iid)
             await self._notify(
                 Notice(
                     "healed", domain, f"{rec.ref} passed the replay after {n} attempt(s)", iid, inc["kind"], rec.ref,
@@ -448,6 +450,7 @@ class Healer:
                 self._store.update_incident(
                     o["id"], state="solved", next_attempt_at=None, note=f"healed by a cross replay of {rec.ref}"
                 )
+                self._store.add_mend(o["domain"], r2, "cross", o["id"])
                 await self._notify(
                     Notice("healed", o["domain"], f"{r2.ref} (copy of {rec.ref}) passed the replay", o["id"], o["kind"], r2.ref),
                     cfg,
@@ -475,6 +478,7 @@ class Healer:
         if got is None:
             return None
         new, prev = got
+        self._store.add_mend(new.scope, new, "auto_promote", incident_id)
         back = f"{rec.scope}@v{prev}" if prev else "_default"
         msg = (
             f"{new.ref} was promoted automatically after {new.confirmations} passing replay(s); "
@@ -602,6 +606,7 @@ class Healer:
             iid, tier=0, result="passed", scope=domain, version=r2.version, detail=f"pending candidate {prop.ref}"
         )
         self._store.update_incident(iid, state="solved", next_attempt_at=None, note=f"healed by pending {prop.ref}")
+        self._store.add_mend(domain, r2, "pending", iid)
         await self._notify(
             Notice("healed", domain, f"{r2.ref} (copy of {prop.ref}) passed the replay", iid, inc["kind"], r2.ref),
             cfg,
@@ -671,6 +676,7 @@ class Healer:
             Notice("healed", rec.scope, f"{rec.ref} from an agent (MCP) passed the replay", iid, inc.get("kind", ""), rec.ref),
             cfg,
         )
+        self._store.add_mend(rec.scope, rec, "agent", iid)
         await self._cross(rec, cfg, author="agent", tier=2, origin_url=inc.get("url", ""))
 
     async def _to_manual(self, inc: dict | None, cfg: HealerConfig, why: str) -> None:

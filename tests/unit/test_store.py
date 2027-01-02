@@ -374,3 +374,44 @@ def test_recent_urls(store):
     assert store.recent_urls("b.com") == [("b.com", "http://b.com/")]
     assert store.recent_urls(limit=1) == [("a.com", "http://a.com/2")]
     assert store.recent_urls("c.com") == []
+
+
+def test_mends_returns_the_newest_per_domain(store):
+    v1 = store.promote("x.org", store.submit("x.org", SRC).version)
+    store.add_mend("x.org", v1, "llm", 7)
+    store.add_mend("x.org", v1, "switch")
+    store.add_mend("y.org", v1, "cross", 8)
+    got = store.mends(0)
+    assert set(got) == {"x.org", "y.org"}
+    at = got["x.org"].pop("at")
+    assert got["x.org"] == {"ref": "x.org@v1", "scope": "x.org", "version": 1, "how": "switch", "incident": None}
+    assert set(store.mends(at)) == {"x.org", "y.org"}
+    assert set(store.mends(at + 1)) == {"y.org"}  # older than `since` is left out
+    assert store.mends(at + 100) == {}
+
+
+def test_rolled_back_or_replaced_version_is_not_mended(store):
+    v2 = _two(store)
+    store.add_mend("x.org", v2, "llm", 1)
+    assert store.mends(0)["x.org"]["ref"] == "x.org@v2"
+    store.rollback("x.org")
+    assert store.mends(0) == {}
+    store.add_mend("x.org", store.active("x.org"), "pending", 2)
+    store.promote("x.org", store.submit("x.org", PW).version)
+    assert store.mends(0) == {}
+
+
+def test_mends_of_the_default_scope(store):
+    store.add_mend("_default", store.active("_default"), "auto_promote")
+    assert store.mends(0)["_default"]["ref"] == "_default@v1"
+
+
+def test_old_mends_are_pruned(tmp_path):
+    now = [1000.0]
+    store = PluginStore.open(tmp_path, policy=POLICY, clock=lambda: now[0])
+    rec = store.active("_default")
+    store.add_mend("a.org", rec, "llm")
+    now[0] += 31 * 86400
+    store.add_mend("b.org", rec, "llm")
+    assert list(store.mends(0)) == ["b.org"]
+    store.close()

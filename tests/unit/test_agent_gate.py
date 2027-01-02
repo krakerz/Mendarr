@@ -80,6 +80,7 @@ async def test_submit_passing_heals_and_crosses(env):
     assert env.store.resolve("other.com").author == "agent"
     cross = env.store.attempts(incs["other.com"]["id"])[-1]
     assert cross["tier"] == 2 and cross["result"] == "passed"
+    assert {d: m["how"] for d, m in env.store.mends(0).items()} == {"example.com": "agent", "other.com": "cross"}
 
 
 def test_rate_limiter_window(env):
